@@ -109,3 +109,12 @@ ent_kick_power_only_weight 4; direction reg 0.1; no distill anchor.
     kappa sweep: precision is rewarded).
   - User's call: (a) ent_kick_dir_azimuth_only_weight 5 -> ~10, (b) a
     kick-kappa cap ~1000, (c) leave it.
+- 2026-11-24 21:20: STOPPED run82 after checkpoint 301 (user's call; ~151M
+  steps, step ~4,249M). Own process tree only (taskkill /T); 0 python
+  processes left; hourly check-in removed.
+  - Last evals (checkpoints 298-300): phase 1 vs rules 1.15-1.20 / 63-64%;
+    keeper vs rules 13.3-13.7 goals / ~40 saves; attacker vs rules ~84%;
+    defender ~7.
+  - Kick kappa 731 (open user decision: entropy weight up, a cap ~1000, or
+    leave), power sigma 0.188, move kappa 265.
+  - Latest weights: checkpoints/phase2_run82/checkpoint301.pt.
