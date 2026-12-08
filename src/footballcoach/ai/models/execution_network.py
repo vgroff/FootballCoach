@@ -14,9 +14,11 @@ Outputs:
   kick_logit       - Bernoulli: kick this tick?
   kick_direction   - unit vector (L2-normalized inside forward(); mean is always on unit circle)
   kick_power       - raw scalar; sigmoid -> [0, 1] power_fraction
-  kick_spin        - raw 3D vector; currently DISABLED at the apply_nn_action.py
-                     chokepoint (always passed as Vector3.zero() regardless of
-                     this output) -- see agent_plans/spin_implementation_plan.md
+  kick_spin        - frozen legacy raw 3D vector (default; never applied, spin is
+                     Vector3.zero()), or with ppo.kick_spin_live the live head:
+                     2 raw coefficients (topspin, sidespin), each squashed to
+                     [-1, 1] -- see ai/action/schema.py KICK_SPIN_LIVE_DIM and
+                     agent_plans/pre_2v2_plan.md section 3.2
   tackle_attempt_logit - Bernoulli
   value            - critic value estimate (shared trunk Option A)
 """
@@ -27,7 +29,12 @@ from typing import Optional, Union
 import torch
 import torch.nn as nn
 
-from footballcoach.ai.action.schema import DecisionHeadsRaw, ExecutionHeadsRaw
+from footballcoach.ai.action.schema import (
+    KICK_SPIN_LEGACY_DIM,
+    KICK_SPIN_LIVE_DIM,
+    DecisionHeadsRaw,
+    ExecutionHeadsRaw,
+)
 from footballcoach.ai.models.entity_encoder import EntityEncoder
 from footballcoach.ai.models.value_side_channel import ValueAiTypeSideChannel, split_value_side
 from footballcoach.ai.obs.schema import (
@@ -125,6 +132,7 @@ class ExecutionNetwork(nn.Module):
         kick_dir_z_log_std_init: float = -1.15,
         kick_power_log_std_init: float = 0.0,
         kick_spin_log_std_init: float = 0.0,
+        kick_spin_live: bool = False,
         value_extra_hidden: int = 16,
         value_hidden_dim: int = 0,
         value_dropout: float = 0.0,
@@ -182,7 +190,18 @@ class ExecutionNetwork(nn.Module):
         self.kick_logit = nn.Linear(trunk_hidden, 1)          # Bernoulli
         self.kick_direction = nn.Linear(trunk_hidden, 3)       # L2-normalized to 3D unit vector in forward()
         self.kick_power = nn.Linear(trunk_hidden, 1)            # raw; sigmoid -> [0,1]
-        self.kick_spin = nn.Linear(trunk_hidden, 3)             # raw spin vector
+        # kick_spin: frozen legacy raw 3-vector, or (kick_spin_live) the live
+        # head's 2 raw coefficients (schema.KICK_SPIN_LIVE_DIM). The live head
+        # starts at exactly zero output (weights and bias zeroed): mean spin 0 =
+        # the spin-free behaviour every teacher and rules-AI label has, so a
+        # fresh live head (or a legacy checkpoint loaded into one, see
+        # checkpoint_io.migrate_kick_spin_head) changes nothing but adds
+        # exploration noise around zero.
+        self.kick_spin_live = bool(kick_spin_live)
+        self.kick_spin = nn.Linear(trunk_hidden, KICK_SPIN_LIVE_DIM if self.kick_spin_live else KICK_SPIN_LEGACY_DIM)
+        if self.kick_spin_live:
+            nn.init.zeros_(self.kick_spin.weight)
+            nn.init.zeros_(self.kick_spin.bias)
         self.tackle_attempt_logit = nn.Linear(trunk_hidden, 1)  # Bernoulli
 
         # --- Value-only opponent-AI-type side channel (mirrors DecisionNetwork's -
@@ -267,7 +286,9 @@ class ExecutionNetwork(nn.Module):
         # the missing-exploration bug only, not the fuller axis/magnitude
         # redesign discussed in the plan doc).
         self.kick_power_log_std = nn.Parameter(torch.full((1,), kick_power_log_std_init))
-        self.kick_spin_log_std = nn.Parameter(torch.full((3,), kick_spin_log_std_init))
+        # Live: one global log_std per coefficient (index 0 topspin, 1 sidespin).
+        self.kick_spin_log_std = nn.Parameter(torch.full(
+            (KICK_SPIN_LIVE_DIM if self.kick_spin_live else KICK_SPIN_LEGACY_DIM,), kick_spin_log_std_init))
 
     def forward(
         self,
@@ -438,7 +459,11 @@ class ExecutionNetwork(nn.Module):
             kick_dir_log_kappa_init=ppo_cfg.get("kick_dir_log_kappa_init", None),
             kick_dir_z_log_std_init=ppo_cfg.get("kick_dir_z_log_std_init", -1.15),
             kick_power_log_std_init=ppo_cfg.get("kick_power_log_std_init", 0.0),
-            kick_spin_log_std_init=ppo_cfg.get("kick_spin_log_std_init", 0.0),
+            kick_spin_log_std_init=(
+                ppo_cfg.get("kick_spin_live_log_std_init", -1.2) if ppo_cfg.get("kick_spin_live", False)
+                else ppo_cfg.get("kick_spin_log_std_init", 0.0)
+            ),
+            kick_spin_live=bool(ppo_cfg.get("kick_spin_live", False)),
             value_extra_hidden=cfg.get("value_extra_hidden", 16),
             value_hidden_dim=value_hidden,
             value_dropout=cfg.get("value_dropout", 0.0),

@@ -407,6 +407,13 @@ class PPOTrainer(PPOUpdateMixin, PPGMixin, PretrainingMixin, ActionSamplingMixin
         self.ent_kick_dir_z_only_weight = float(ppo_cfg.get("ent_kick_dir_z_only_weight", 1.0))
         # Lower bound of the executed kick power fraction (0.0 = plain sigmoid).
         self.kick_power_floor = float(ppo_cfg.get("kick_power_floor", 0.0))
+        # Bounded-head edge penalty (agent_plans/bounded_action_heads_plan.md
+        # section 3): coef * (relu(raw - logit(high))^2 + relu(logit(low) - raw)^2)
+        # on the kick_power and live kick_spin raw MEANS, kick rows only, in PPO,
+        # the distill refit and BC (bc.bounded_head_edge_penalty). 0 = off.
+        self.bounded_head_edge_penalty_coef = float(ppo_cfg.get("bounded_head_edge_penalty_coef", 0.0))
+        self.bounded_head_edge_low = float(ppo_cfg.get("bounded_head_edge_low", 0.01))
+        self.bounded_head_edge_high = float(ppo_cfg.get("bounded_head_edge_high", 0.99))
         # agent_plans/masked_action_training_plan.md: per-decision "could the action take effect" flags
         # (entities/action_opportunity.py). log_* = Phase-1 diagnostics only; mask_* = Phase-3 training masks
         # (kick / tackle gates on opportunity rows, kick_dir / kick_power on rows where a kick fired).
@@ -964,10 +971,19 @@ class PPOTrainer(PPOUpdateMixin, PPGMixin, PretrainingMixin, ActionSamplingMixin
         # still drifts because the shared trunk keeps moving under other,
         # live heads' gradients) -- the masking flag below is the load-bearing
         # half, this freeze is the other (BC-gradient-blocking) half.
-        self._kick_spin_frozen: bool = True
-        for p in self.execution_net.kick_spin.parameters():
-            p.requires_grad_(False)
-        self.execution_net.kick_spin_log_std.requires_grad_(False)
+        #
+        # 2026-12-08: the live head (ppo.kick_spin_live, agent_plans/pre_2v2_plan.md
+        # section 3.2) replaces the frozen 3-vector with two bounded coefficients
+        # that ARE applied (apply_nn_action.py). The network was built in that
+        # layout from the same config key, so "live" is read off the network
+        # itself -- the two can never disagree. Live = trained, in log_prob,
+        # entropy and the PPG KL; still excluded from the distill KL and BC (no
+        # teacher or rules AI spins), see ppg._ppg_kl_penalty / bc.py.
+        self._kick_spin_frozen: bool = not bool(getattr(self.execution_net, "kick_spin_live", False))
+        if self._kick_spin_frozen:
+            for p in self.execution_net.kick_spin.parameters():
+                p.requires_grad_(False)
+            self.execution_net.kick_spin_log_std.requires_grad_(False)
 
         # --- Single value head convention ---
         # Commit to execution_net.value_head as the ONLY trained critic (or, when

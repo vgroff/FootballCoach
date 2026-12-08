@@ -235,7 +235,7 @@ def train_bc_epochs(
     import numpy as np
 
     from footballcoach.ai.ppo.bc import (
-        bc_loss_from_tensor, compute_bc_loss_floor, compute_bc_loss_floor_components,
+        bc_edge_penalty, bc_loss_from_tensor, compute_bc_loss_floor, compute_bc_loss_floor_components,
         direction_magnitude_reg,
     )
     from footballcoach.ai.obs.canonical import canonicalize_bc_labels, x_sign_of
@@ -332,7 +332,8 @@ def train_bc_epochs(
                 exec_label_smoothing=trainer._bc_exec_label_smoothing,
                 return_breakdown=True,
             )
-            loss = loss + direction_magnitude_reg(e_heads, trainer._bc_dir_mag_reg_coef)
+            loss = (loss + direction_magnitude_reg(e_heads, trainer._bc_dir_mag_reg_coef)
+                    + bc_edge_penalty(trainer, e_heads, bc_labels))
             if floor is None:
                 # Always computed (not just when target_loss_margin is set)
                 # so the per-epoch log line below can report the SAME

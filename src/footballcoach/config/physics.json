@@ -79,7 +79,11 @@
     "running_direction_precision_penalty_max": 0.75,
     "running_direction_min_speed_mps": 1.0,
     "max_spin_base_rad_s": 20.0,
-    "max_spin_precision_scale": 35.0
+    "max_spin_precision_scale": 35.0,
+    "spin_error_mult": 0.5,
+    "spin_speed_penalty": 0.2,
+    "spin_cost_exponent": 1.5,
+    "_comment_spin_cost": "Added 2026-12-08 (agent_plans/pre_2v2_plan.md section 3.1, user: on by default, not too aggressive overall, some non-linearity). Spin used to cost nothing, so maximum curl on every shot could become a free dominant strategy. With s = |spin| / max_spin_rad_s(kick_precision) (the share of the kicker's own max spin used) and c = s^spin_cost_exponent, every kick (engine/kicking.py spin_cost_factors: kick_ball and kick_ball_from_direction -- human UI, rules AI and neural kicks alike; passes launch spin-free) gets aim sigma x (1 + spin_error_mult*c) and launch speed x (1 - spin_speed_penalty*c). At the defaults: half spin = x1.18 error, -7% pace; max spin = x1.5 error, -20% pace. spin_error_mult = spin_speed_penalty = 0 restores free spin."
   },
   "passing": {
     "_comment": "Auto-pace for a grounded pass: v = overshoot_factor * sqrt(2*mu_roll*g*distance), clamped to [min,max]. Error model is now unified with kicking (KickingParams) - sigma scales with both precision and effective power.",

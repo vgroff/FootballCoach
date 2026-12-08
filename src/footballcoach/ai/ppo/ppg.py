@@ -1871,8 +1871,14 @@ class PPGMixin:
             kl_kick_power = kick_mask * torch.distributions.kl_divergence(cur_power.dist, anc_power.dist).sum(dim=-1)
 
         # _inactive_head_lp_keys() already folds in _kick_spin_frozen (see its
-        # own docstring), so checking "kick_spin" in inactive alone suffices.
-        if "kick_spin" in inactive:
+        # own docstring). A live spin head is compared only when the caller
+        # passes its spread (anchor_globals["kick_spin_log_std"]) and the anchor
+        # carries it: the PPG / consistency refits (anchor = this network) do;
+        # DISTILLATION does not (distill_pretrain._SPREAD_KEYS and
+        # _ppo_distill_loss leave it out) -- no teacher has a spin head, so a
+        # spin KL there would only pull spin back to zero
+        # (agent_plans/pre_2v2_plan.md section 3.2).
+        if "kick_spin" in inactive or "kick_spin_log_std" not in anchor_globals or "kick_spin" not in anchor:
             kl_kick_spin = zero
         else:
             log_std_spin = _sp(self.execution_net.kick_spin_log_std)

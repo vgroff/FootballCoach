@@ -5,7 +5,7 @@ from typing import Optional
 import numpy as np
 import torch
 from footballcoach.ai.action.distributions import IndependentBernoulli, KickDirectionHead, MaskedCategorical, SquashedNormalHead, VonMisesDirectionHead, _von_mises_entropy
-from footballcoach.ai.action.schema import DecisionAction
+from footballcoach.ai.action.schema import DecisionAction, kick_spin_coeffs_from_raw
 from footballcoach.ai.models.decision_network import derive_get_possession_prob
 from footballcoach.ai.obs.canonical import mirror_x, x_sign_of
 from footballcoach.ai.ppo.trainer_common import _ai_types
@@ -102,8 +102,32 @@ class ActionSamplingMixin:
         # it; log_prob/entropy/KL are on the raw draw, so PPO's maths is unchanged.
         return SquashedNormalHead(raw_mean, log_std_param, low=self.kick_power_floor, high=1.0, squash="sigmoid")
 
+    def _kick_spin_world_coeffs(self, kick_spin_raw: torch.Tensor, x_sign) -> Optional[torch.Tensor]:
+        """Live kick_spin: the world-frame physical coefficients (topspin,
+        sidespin) in [-1, 1] for the raw sample(s) ``kick_spin_raw`` ((2,) or
+        (K, 2), canonical frame); None while the head is frozen (no spin).
+
+        ``2 * sigmoid(raw) - 1`` (schema.kick_spin_coeffs_from_raw), then
+        decanonicalized: the canonical frame is an x-mirror for a right-team
+        player, and any horizontal reflection keeps topspin and negates
+        sidespin (engine/kicking.py spin_basis), so sidespin *= x_sign --
+        the spin counterpart of mirror_x() on the directions.
+        """
+        if self._kick_spin_frozen:
+            return None
+        coeffs = kick_spin_coeffs_from_raw(kick_spin_raw).clone()
+        xs = torch.as_tensor(x_sign, dtype=coeffs.dtype, device=coeffs.device)
+        coeffs[..., 1] = coeffs[..., 1] * xs
+        return coeffs
+
     def _kick_spin_dist(self, raw_mean: torch.Tensor, log_std_param: torch.Tensor) -> torch.distributions.Normal:
-        """kick_spin: plain unsquashed 3D Normal, no L2-normalize.
+        """kick_spin: plain unsquashed Normal on the raw values, no L2-normalize.
+
+        Live head (2 coefficients): the same Normal is the PRE-squash
+        distribution of a squashed-Gaussian head -- each coefficient is
+        2*sigmoid(raw) - 1 when applied (_kick_spin_world_coeffs), exactly
+        like kick_power's SquashedNormalHead: log_prob / entropy / KL stay on
+        the raw draw. Frozen legacy head (3-vector): as below.
 
         kick_spin has no bounded physical range wired up (it's still disabled
         at the apply_nn_action.py chokepoint -- real spin physics/clamping is
@@ -395,15 +419,16 @@ class ActionSamplingMixin:
         kick_spin_dist = self._kick_spin_dist(e_heads.kick_spin, log_std_spin)
         if det_direction:
             kick_power_raw = kick_power_head.dist.mean  # (1, 1), pre-squash
-            kick_spin_raw = kick_spin_dist.mean.squeeze(0)  # (3,)
+            kick_spin_raw = kick_spin_dist.mean.squeeze(0)  # (3,) legacy / (2,) live
         else:
             kick_power_raw = kick_power_head.sample_raw()  # (1, 1), pre-squash
-            kick_spin_raw = kick_spin_dist.rsample().squeeze(0)  # (3,)
+            kick_spin_raw = kick_spin_dist.rsample().squeeze(0)  # (3,) legacy / (2,) live
         kick_power_phys = float(kick_power_head.to_physical(kick_power_raw))
 
         # Decanonicalize: these are world-frame physical directions from here on.
         move_dir_world = mirror_x(move_dir_phys, x_sign)
         kick_dir_world = mirror_x(kick_dir_phys, x_sign)
+        kick_spin_coeffs_world = self._kick_spin_world_coeffs(kick_spin_raw, x_sign)
 
         execution_physical = {
             "exec_move": bool(exec_move.item() > 0.5),
@@ -413,6 +438,9 @@ class ActionSamplingMixin:
             "kick_direction": kick_dir_world.cpu().numpy(),
             "kick_power_fraction": kick_power_phys,
             "kick_spin": kick_spin_raw.cpu().numpy(),
+            # Live spin only (None = frozen, no spin): world-frame (topspin, sidespin)
+            # in [-1, 1], applied by apply_nn_action.py.
+            "kick_spin_coeffs": None if kick_spin_coeffs_world is None else kick_spin_coeffs_world.cpu().numpy(),
             "tackle_attempt": bool(tackle_attempt.item() > 0.5),
         }
 
@@ -649,6 +677,7 @@ class ActionSamplingMixin:
         # Decanonicalize: these are world-frame physical directions from here on.
         move_dir_world = mirror_x(move_dir_phys, x_sign_batch)  # (K, 2)
         kick_dir_world = mirror_x(kick_dir_phys, x_sign_batch)  # (K, 3)
+        kick_spin_coeffs_world = self._kick_spin_world_coeffs(kick_spin_raw, x_sign_batch)  # (K, 2) or None
 
         # Combined + per-head log_prob: reuse the update-time vectorized
         # masking (_recompute_log_prob/_per_head_new_log_probs) rather than
@@ -710,6 +739,7 @@ class ActionSamplingMixin:
                 "kick_direction": kick_dir_world[i].cpu().numpy(),
                 "kick_power_fraction": float(kick_power_phys[i]),
                 "kick_spin": kick_spin_raw[i].cpu().numpy(),
+                "kick_spin_coeffs": None if kick_spin_coeffs_world is None else kick_spin_coeffs_world[i].cpu().numpy(),
                 "tackle_attempt": bool(tackle_attempt[i].item() > 0.5),
             }
             raw_exec_samples = {

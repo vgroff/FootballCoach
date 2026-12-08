@@ -143,10 +143,52 @@ class ExecutionHeadsRaw:
                                             # output -- see move_direction_unnormalized's comment,
                                             # identical rationale (magnitude regularizer support).
     kick_power: "torch.Tensor"             # (batch, 1) raw; sigmoid -> 0-1 power_fraction
-    kick_spin: "torch.Tensor"              # (batch, 3) raw spin vector
+    kick_spin: "torch.Tensor"              # (batch, 3) frozen legacy raw spin vector, or
+                                            # (batch, 2) live raw coefficients (topspin, sidespin)
+                                            # when ppo.kick_spin_live -- see KICK_SPIN_LIVE_DIM
     tackle_attempt_logit: "torch.Tensor"   # (batch, 1) Bernoulli
 
     value: "torch.Tensor"                  # (batch, 1) critic value estimate
+
+
+# ---------------------------------------------------------------------------
+# kick_spin layouts (agent_plans/pre_2v2_plan.md section 3.2)
+# ---------------------------------------------------------------------------
+# Frozen legacy head (ppo.kick_spin_live false, the default): a raw 3-vector,
+# masked out of every loss and never applied (spin = 0 in apply_nn_action).
+# Live head: two raw coefficients (index 0 topspin/backspin, index 1
+# sidespin), each squashed to [-1, 1] by 2*sigmoid(raw) - 1, then mapped onto
+# the unit disc and scaled by the kicker's max spin in the kick direction's
+# spin basis (engine/kicking.py spin_from_coefficients). The two layouts are
+# told apart by their last dimension, so every consumer handles a tensor the
+# same way whichever network produced it.
+KICK_SPIN_LEGACY_DIM: int = 3
+KICK_SPIN_LIVE_DIM: int = 2
+
+
+def kick_spin_is_live(spin) -> bool:
+    """True when ``spin`` (tensor / array, last dim = layout) is the live
+    two-coefficient layout rather than the frozen legacy 3-vector."""
+    return int(spin.shape[-1]) == KICK_SPIN_LIVE_DIM
+
+
+def kick_spin_flip_y_cols(dim: int) -> list[int]:
+    """Columns of a kick_spin value (raw head output, raw sample or anchor)
+    that negate under the flip_y mirror. Live coefficients: the sidespin one
+    (index 1) -- a mirrored kick keeps its topspin and curls the other way
+    (engine/kicking.py spin_basis). The same holds for ANY horizontal
+    reflection, so flip_x (the canonical frame's mirror) also negates only
+    index 1. Legacy 3-vector: the pseudovector rule (-wx, wy, -wz)."""
+    return [1] if dim == KICK_SPIN_LIVE_DIM else [0, 2]
+
+
+def kick_spin_coeffs_from_raw(raw):
+    """Live raw coefficients -> physical coefficients in [-1, 1]
+    (``2 * sigmoid(raw) - 1``, odd in raw, so negating the raw value negates
+    the coefficient). Torch tensors only; same mapping as
+    ``SquashedNormalHead(low=-1, high=1, squash="sigmoid").to_physical``."""
+    import torch
+    return 2.0 * torch.sigmoid(raw) - 1.0
 
 
 @dataclass
@@ -158,7 +200,7 @@ class ExecutionAction:
     kick: float = 0.0                      # 0 = no kick, 1 = kick this tick
     kick_direction_raw: np.ndarray = None  # shape (3,) pre-normalization 3D vector
     kick_power_raw: float = 0.0            # pre-sigmoid raw
-    kick_spin_raw: np.ndarray = None       # shape (3,) raw spin vector
+    kick_spin_raw: np.ndarray = None       # shape (3,) legacy raw spin vector, or (2,) live raw coefficients
     tackle_attempt: float = 0.0            # 0 = no, 1 = yes
 
     def __post_init__(self):

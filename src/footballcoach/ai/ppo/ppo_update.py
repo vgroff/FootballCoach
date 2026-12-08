@@ -209,6 +209,11 @@ class _UpdateStats:
     bc_tackle_loss: list = dataclasses.field(default_factory=list)   # BCE on tackle_attempt only
     tackle_prob: list = dataclasses.field(default_factory=list)      # mean sigmoid(tackle_attempt_logit) per mb
     kick_prob: list = dataclasses.field(default_factory=list)        # mean sigmoid(kick_logit) per mb
+    # Bounded-head edge penalty (bc.bounded_head_edge_penalty) per mb: the
+    # weighted penalty term and the kick-row fraction outside the band.
+    edge_penalty: list = dataclasses.field(default_factory=list)
+    edge_power_out: list = dataclasses.field(default_factory=list)
+    edge_spin_out: list = dataclasses.field(default_factory=list)
     ratios: list = dataclasses.field(default_factory=list)
     entropy_breakdown: dict = dataclasses.field(default_factory=dict)
     # BC source id -> [per-GROUP_ROW_COLUMNS mean loss over its valid
@@ -1229,6 +1234,25 @@ class PPOUpdateMixin(PPOUpdateDiagnosticsMixin):
         )
         return bc_loss_val, weighted
 
+    def _bounded_heads_metrics(self, stats: _UpdateStats) -> dict:
+        """Mean edge-penalty term and the kick-row fraction with kick_power / a
+        live spin coefficient outside the [low, high] band over this update
+        (bc.bounded_head_edge_penalty), logged as one line whenever the penalty
+        is on or the spin head is live, so a saturating head shows up even
+        before the penalty is switched on."""
+        def _m(v):
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", RuntimeWarning)   # all-NaN (frozen spin)
+                return float(np.nanmean(v)) if v else float("nan")
+        out = {"penalty": _m(stats.edge_penalty), "power_out": _m(stats.edge_power_out),
+               "spin_out": _m(stats.edge_spin_out)}
+        if self.bounded_head_edge_penalty_coef > 0.0 or not self._kick_spin_frozen:
+            log.info(f"[bounded heads] kick rows outside [{self.bounded_head_edge_low:g}, "
+                     f"{self.bounded_head_edge_high:g}]: power {100 * out['power_out']:.2f}%  "
+                     f"spin {100 * out['spin_out']:.2f}%  edge penalty {out['penalty']:.3g} "
+                     f"(coef {self.bounded_head_edge_penalty_coef:g})")
+        return out
+
     @staticmethod
     def _bc_by_source_metrics(ctx: _UpdateContext, stats: _UpdateStats) -> dict:
         """{"phase2_1v2/attacker": {"coeff": [per GROUP_ROW_COLUMNS], "loss":
@@ -1256,9 +1280,9 @@ class PPOUpdateMixin(PPOUpdateDiagnosticsMixin):
         phases get weight 0. means_only: the student's spreads are detached
         and the teacher is compared at them, so only means / logits move."""
         from footballcoach.ai.ppo.distill import phase_row_mask
+        # kick_spin_log_std deliberately absent: no teacher has a spin head, so the
+        # spin KL is skipped for distillation (see _ppg_kl_penalty).
         spread_keys = ["move_dir_log_kappa", "kick_dir_log_kappa", "kick_dir_z_log_std", "kick_power_log_std"]
-        if not self._kick_spin_frozen:
-            spread_keys.append("kick_spin_log_std")
         total = torch.zeros((), device=self.device)
         for term in ctx.distill_terms:
             rows = phase_row_mask(mb_obs["global_feat"], term["phase_id"])
@@ -1397,7 +1421,7 @@ class PPOUpdateMixin(PPOUpdateDiagnosticsMixin):
         """One PPO gradient step on rows mb_idx. Returns True when the KL measured
         after the step exceeds target_kl (stop the update: this limits drift past
         the trust region to one step rather than the rest of the epochs)."""
-        from footballcoach.ai.ppo.bc import direction_magnitude_reg
+        from footballcoach.ai.ppo.bc import bounded_head_edge_penalty, direction_magnitude_reg
 
         mb_obs = self._minibatch_obs(ctx.batch, mb_idx)
         mb_adv = ctx.adv[mb_idx].to(self.device)
@@ -1457,11 +1481,19 @@ class PPOUpdateMixin(PPOUpdateDiagnosticsMixin):
         # (independent of BC): a raw vector collapsing toward 0 amplifies the
         # normalisation's gradient by ~1/||raw|| for PPO's own gradient too, and
         # must not vanish once BC has annealed to 0.
+        # Bounded-head edge penalty: kick_power / live spin raw means outside
+        # [logit(low), logit(high)], on the rows that kicked (where those heads'
+        # log_probs are live). 0 when ppo.bounded_head_edge_penalty_coef is 0.
+        edge_pen, edge_stats = bounded_head_edge_penalty(
+            e_heads, self.bounded_head_edge_penalty_coef, self.bounded_head_edge_low, self.bounded_head_edge_high,
+            row_weights=(mb_actions["kick"].reshape(-1) > 0.5).float(), return_stats=True,
+        )
         total_loss = (policy_loss
                       + self.vf_coef * value_loss
                       - ctx.ent_coef * (entropy + _kick_ent_boost)
                       + self._dir_spread_reg()
-                      + direction_magnitude_reg(e_heads, self._bc_dir_mag_reg_coef))
+                      + direction_magnitude_reg(e_heads, self._bc_dir_mag_reg_coef)
+                      + edge_pen)
         bc_loss_val = torch.zeros(1, device=self.device)
         if ctx.has_bc:
             bc_loss_val, bc_aux = self._ppo_bc_aux_loss(ctx, stats, mb_idx, d_heads, e_heads)
@@ -1473,10 +1505,15 @@ class PPOUpdateMixin(PPOUpdateDiagnosticsMixin):
         with torch.no_grad():
             tackle_prob_t = torch.sigmoid(e_heads.tackle_attempt_logit).mean()
             kick_prob_t = torch.sigmoid(e_heads.kick_logit).mean()
-        # One device sync for all four.
-        _ratio_clip_f, _tackle_prob_f, _kick_prob_f, _bc_loss_f = torch.stack([
+        # One device sync for all of them.
+        (_ratio_clip_f, _tackle_prob_f, _kick_prob_f, _bc_loss_f,
+         _edge_pen_f, _edge_power_out_f, _edge_spin_out_f) = torch.stack([
             ratio_clipped_frac_t, tackle_prob_t, kick_prob_t, bc_loss_val.detach().squeeze(),
+            edge_pen.detach().reshape(()), edge_stats["power_out"].reshape(()), edge_stats["spin_out"].reshape(()),
         ]).tolist()
+        stats.edge_penalty.append(_edge_pen_f)
+        stats.edge_power_out.append(_edge_power_out_f)
+        stats.edge_spin_out.append(_edge_spin_out_f)
         stats.ratio_clipped_frac.append(_ratio_clip_f)
         stats.tackle_prob.append(_tackle_prob_f)
         stats.kick_prob.append(_kick_prob_f)
@@ -1805,7 +1842,7 @@ class PPOUpdateMixin(PPOUpdateDiagnosticsMixin):
         The coefficient is bc.bc_only_continuation_coeff when set, else the
         annealed bc_coeff. A fixed value lets aux_coeff anneal to 0 (no BC pull on
         the main policy gradient) while this loop keeps nudging toward the demos."""
-        from footballcoach.ai.ppo.bc import bc_loss_from_tensor, direction_magnitude_reg
+        from footballcoach.ai.ppo.bc import bc_edge_penalty, bc_loss_from_tensor, direction_magnitude_reg
 
         bc_only_coeff = (
             self.bc_only_continuation_coeff
@@ -1853,7 +1890,8 @@ class PPOUpdateMixin(PPOUpdateDiagnosticsMixin):
                     # a disconnected zero): nothing to backprop.
                     continue
                 self.optimizer.zero_grad()
-                (bc_only_coeff * bc_loss_bo + direction_magnitude_reg(e_heads_bo, self._bc_dir_mag_reg_coef)).backward()
+                (bc_only_coeff * bc_loss_bo + direction_magnitude_reg(e_heads_bo, self._bc_dir_mag_reg_coef)
+                 + bc_edge_penalty(self, e_heads_bo, mb_bc)).backward()
                 # Same direction-head clip isolation as the main loop.
                 _non_direction_params_bo, _direction_params_bo = self._main_and_direction_params()
                 _bc_gn_main = nn.utils.clip_grad_norm_(_non_direction_params_bo, self.max_grad_norm).item()
@@ -1913,6 +1951,7 @@ class PPOUpdateMixin(PPOUpdateDiagnosticsMixin):
             "ta_p": float(np.mean(stats.tackle_prob)) if stats.tackle_prob else float('nan'),
             "kk_p": float(np.mean(stats.kick_prob)) if stats.kick_prob else float('nan'),
         }
+        bounded_heads = self._bounded_heads_metrics(stats)
         return {
             "policy_loss": float(np.mean(stats.policy_loss)),
             "value_loss": float(np.mean(stats.value_loss)),
@@ -1938,6 +1977,7 @@ class PPOUpdateMixin(PPOUpdateDiagnosticsMixin):
             "mv_ls_grad": float(np.mean(stats.mv_log_std_grad)) if stats.mv_log_std_grad else 0.0,
             "head_act": head_act,
             "kick_power_frac": _kick_power_frac_stats(batch, self.kick_power_floor),
+            "bounded_heads": bounded_heads,
             "grad_clip_pct_main": g["pct_main"],
             "grad_clip_pct_dir": g["pct_dir"],
             "grad_clip_mean_norm_main": g["mean_main"],

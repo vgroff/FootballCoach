@@ -21,6 +21,7 @@ from dataclasses import fields
 
 import torch
 
+from footballcoach.ai.action.schema import kick_spin_flip_y_cols
 from footballcoach.ai.obs.augment import BALL_FLIP_Y_IDX, PLAYER_FLIP_Y_IDX
 from footballcoach.ai.obs.canonical import _mirror_columns
 from footballcoach.ai.obs.schema import PlayerFeatures
@@ -63,7 +64,8 @@ def flip_decision_heads_y(heads, mask):
 def flip_exec_heads_y(heads, mask):
     """Mirror the y-signed fields of an ExecutionHeadsRaw for the rows in ``mask``.
 
-    kick_spin is a pseudovector: flip_y maps (wx, wy, wz) -> (-wx, wy, -wz), matching augment.py.
+    kick_spin: the legacy 3-vector is a pseudovector, flip_y maps (wx, wy, wz) -> (-wx, wy, -wz); the
+    live two coefficients keep topspin and negate sidespin (schema.kick_spin_flip_y_cols, matching augment.py).
     """
     return dataclasses.replace(
         heads,
@@ -71,7 +73,7 @@ def flip_exec_heads_y(heads, mask):
         move_direction_unnormalized=_neg_cols(heads.move_direction_unnormalized, [1], mask),
         kick_direction=_neg_cols(heads.kick_direction, [1], mask),
         kick_direction_unnormalized=_neg_cols(heads.kick_direction_unnormalized, [1], mask),
-        kick_spin=_neg_cols(heads.kick_spin, [0, 2], mask),
+        kick_spin=_neg_cols(heads.kick_spin, kick_spin_flip_y_cols(heads.kick_spin.shape[-1]), mask),
     )
 
 
