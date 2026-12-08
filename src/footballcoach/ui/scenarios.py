@@ -943,8 +943,14 @@ def build_1v2_scenario(
     second_attacker_onside_depth_max_m: float = 3.0,
     second_attacker_offside_depth_min_m: float = 0.3,
     second_attacker_offside_depth_max_m: float = 2.0,
+    attribute_tiers_2v2: dict | None = None,
 ) -> Match:
     """1v2: elite attacker vs. average defender + GK.
+
+    ``attribute_tiers_2v2``: tiers used INSTEAD of ``attribute_tiers`` in a
+    trial that has the second attacker (same format, may name "attacker_2");
+    None (default) = attribute_tiers everywhere. Lets 2v2 trials use their
+    own matchup while 1v2 trials keep theirs.
 
     ``second_attacker_prob`` (phase-2 "2v2", agent_plans/phase2_2v2_plan.md):
     chance the trial also has a second attacker ``attacker_2`` (same team, no
@@ -1029,6 +1035,17 @@ def build_1v2_scenario(
     # enabling them does not move any position drawn from ``rng`` above.
     attr_rng = random.Random(f"{seed}-1v2-attributes") if seed is not None else random.Random()
 
+    # Is there a second attacker? (The first draw of his own stream -- made
+    # here, before anyone's attributes, so attribute_tiers_2v2 can apply to
+    # the whole trial; the stream's later draws are unchanged.)
+    sup_rng = None
+    has_second = False
+    if second_attacker_prob > 0.0:
+        sup_rng = random.Random(f"{seed}-1v2-attacker2") if seed is not None else random.Random()
+        has_second = sup_rng.random() < second_attacker_prob
+    if has_second and attribute_tiers_2v2:
+        attribute_tiers = attribute_tiers_2v2
+
     def _attrs(role: str, skill: float) -> PlayerAttributes:
         tiers = (attribute_tiers or {}).get(role)
         if not tiers:
@@ -1052,8 +1069,7 @@ def build_1v2_scenario(
 
     support: list[Player] = []
     if second_attacker_prob > 0.0:
-        sup_rng = random.Random(f"{seed}-1v2-attacker2") if seed is not None else random.Random()
-        if sup_rng.random() < second_attacker_prob:
+        if has_second:
             defenders_now = [defender, gk] if with_keeper else [defender]
             support.append(_place_support_attacker(
                 "attacker_2", sup_rng, pitch, attacker_start, defenders_now,

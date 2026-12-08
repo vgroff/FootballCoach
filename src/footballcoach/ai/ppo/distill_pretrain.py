@@ -404,22 +404,66 @@ def group_report(trainer, data: dict, batch_size: int, max_rows: int = 40000, ne
     return out
 
 
+def _player_field(name: str) -> int:
+    import dataclasses
+    from footballcoach.ai.obs.schema import PlayerFeatures
+    return [f.name for f in dataclasses.fields(PlayerFeatures)].index(name)
+
+
+def role_bc_rows(obs: dict, batch: dict, role_bc: dict) -> tuple[torch.Tensor, torch.Tensor]:
+    """(mask, coeff) over the REAL rollout rows: which rows the role's rules AI
+    teaches (bc_w = coeff, no teacher KL). ``role_bc`` = {role: (coeff,
+    off_ball_with_teammate_only)}: the latter restricts the role to rows
+    where the player does not have the ball and has an outfield teammate --
+    a supporting attacker in a 2v2 trial (agent_plans/phase2_2v2_plan.md:
+    the network teaches the ball carrier, the rules AI the off-ball runs)."""
+    from footballcoach.ai.curriculum.phases import ALL_PHASES
+    from footballcoach.ai.ppo.bc_sources import source_id
+    n = len(obs["self_feat"])
+    mask = torch.zeros(n, dtype=torch.bool)
+    coeff = torch.zeros(n)
+    if not role_bc:
+        return mask, coeff
+    role_bc = {r: (v if isinstance(v, tuple) else (float(v), False)) for r, v in role_bc.items()}
+    src = batch.get("bc_sources")
+    if src is None or len(src) != n:
+        raise ValueError("distill_pretrain role_bc: the rollout carries no per-row BC sources")
+    off_ball = None
+    for role, (c, off_only) in role_bc.items():
+        sids = [source_id(ph.phase_id, role) for ph in ALL_PHASES if ph.is_role_based and role in ph.roles.values()]
+        sids = [x for x in sids if x]
+        if not sids:
+            raise ValueError(f"distill_pretrain role_bc: role {role!r} has no BC configured in any phase "
+                             "(curriculum.<phase>.bc must list it so its rules AI labels its rows)")
+        m = torch.isin(src, torch.tensor(sids))
+        if off_only:
+            if off_ball is None:
+                sf, of = obs["self_feat"], obs["other_feat"]
+                no_ball = sf[:, _player_field("has_possession")] < 0.5
+                mate = ((of[:, :, _player_field("exists")] > 0.5) & (of[:, :, _player_field("is_own_team")] > 0.5)
+                        & (of[:, :, _player_field("is_goalkeeper")] < 0.5)).any(dim=1)
+                off_ball = no_ball & mate
+            m = m & off_ball
+        mask |= m
+        coeff[m] = float(c)
+    return mask, coeff
+
+
 def attach_role_bc(data: dict, batch: dict, role_bc: dict) -> None:
-    """In place: give ``data`` (build_copies' real rows, counterfactual off)
-    the rollout's BC labels and per-row BC weights. A row whose BC source is a
-    role in ``role_bc`` ({role: coeff}; its rules AI labels it, see
-    ai/bc/role_experts.RulesExpert and the phase's curriculum bc config) is
-    taught by that label instead of a teacher network: bc_w = coeff, kl_w = 0.
+    """In place: give ``data`` (build_copies' rows: the real ones first, then
+    any counterfactual copies) the rollout's BC labels and per-row BC weights.
+    A real row selected by role_bc_rows is taught by its role's rules AI
+    (ai/bc/role_experts.RulesExpert) instead of a teacher network: bc_w =
+    coeff, kl_w = 0. Counterfactual copies are never BC-taught (the caller
+    leaves the BC rows out of them: such a copy would have no teacher).
 
     The labels are recorded in the world frame (ai/ppo/bc.py); the student's
     heads come out in the canonical frame (observer attacks +x), so they are
     canonicalized here (obs/canonical.canonicalize_bc_labels) -- without it a
     right-team player's (the keeper's) direction / region / kick targets have
     their x mirrored."""
-    from footballcoach.ai.curriculum.phases import ALL_PHASES
     from footballcoach.ai.obs.canonical import canonicalize_bc_labels, x_sign_of
     from footballcoach.ai.ppo.bc import BC_LABEL_DIM
-    from footballcoach.ai.ppo.bc_sources import source_id
     total = len(data["returns"])
     is_cf = data.get("is_cf")
     n = total if is_cf is None else int((~is_cf).sum())     # the real rows come first (build_copies)
@@ -430,20 +474,9 @@ def attach_role_bc(data: dict, batch: dict, role_bc: dict) -> None:
     data["bc_w"] = torch.zeros(total)
     if not role_bc:
         return
-    if total != n:
-        raise ValueError("distill_pretrain role_bc: needs counterfactual off")
-    src = batch.get("bc_sources")
-    if src is None or len(src) != n:
-        raise ValueError("distill_pretrain role_bc: the rollout carries no per-row BC sources")
-    for role, coeff in role_bc.items():
-        sids = [source_id(ph.phase_id, role) for ph in ALL_PHASES if ph.is_role_based and role in ph.roles.values()]
-        sids = [x for x in sids if x]
-        if not sids:
-            raise ValueError(f"distill_pretrain role_bc: role {role!r} has no BC configured in any phase "
-                             "(curriculum.<phase>.bc must list it so its rules AI labels its rows)")
-        m = torch.isin(src, torch.tensor(sids))
-        data["bc_w"][m] = coeff
-        data["kl_w"][m] = 0.0
+    mask, coeff = role_bc_rows({k: v[:n] for k, v in data["obs"].items()}, batch, role_bc)
+    data["bc_w"][:n] = torch.where(mask, coeff, torch.zeros(n))
+    data["kl_w"][:n][mask] = 0.0
 
 
 def bc_report(trainer, data: dict, batch_size: int, smoothing: float, max_rows: int = 40000,
@@ -530,7 +563,15 @@ def distill_pretrain(trainer, phase_id: int, cfg: Optional[dict] = None, checkpo
     every cycle when given."""
     from footballcoach.ai.ppo.distill import teacher_nets
     cfg = {**DEFAULTS, **(cfg or load_config())}
-    role_bc = {r: float(c) for r, c in (cfg.get("role_bc") or {}).items() if not str(r).startswith("_")}
+    # role_bc: {role: coeff} or {role: {"coeff": c, "off_ball_with_teammate_only": bool}}.
+    role_bc = {}
+    for r, c in (cfg.get("role_bc") or {}).items():
+        if str(r).startswith("_"):
+            continue
+        if isinstance(c, dict):
+            role_bc[r] = (float(c["coeff"]), bool(c.get("off_ball_with_teammate_only", False)))
+        else:
+            role_bc[r] = (float(c), False)
     smoothing = float(cfg.get("bc_label_smoothing", 0.0))
     # Role-BC-only loss options (role_bc_loss): fit the move direction only on
     # rows whose label moves, and/or its own direction weight (default: bc's).
@@ -540,13 +581,10 @@ def distill_pretrain(trainer, phase_id: int, cfg: Optional[dict] = None, checkpo
     if cfg.get("role_bc_direction_loss_weight") is not None:
         overrides["direction_loss_weight"] = float(cfg["role_bc_direction_loss_weight"])
     trainer._role_bc_loss_overrides = overrides
-    if role_bc and cfg["counterfactual"]:
-        raise ValueError("distill_pretrain: role_bc needs counterfactual off (a task-id-swapped copy of a "
-                         "rules-taught row would have no teacher)")
+    # role_bc with counterfactuals: the BC-taught rows get no counterfactual
+    # copy (it would have no teacher; prepare() leaves them out). With held-out
+    # episodes: the batch's BC labels / sources are split with the rows.
     hold_frac = float(cfg.get("holdout_episode_fraction") or 0.0)
-    if role_bc and hold_frac > 0:
-        raise ValueError("distill_pretrain: holdout_episode_fraction is not supported with role_bc "
-                         "(the BC labels are aligned to the full rollout)")
     hold_gen = torch.Generator().manual_seed(int(cfg.get("holdout_seed", 0)))
     # holdout_reference: a FROZEN model scored on the same held-out episodes
     # every cycle ("start" = the student as it was before cycle 1, or a
@@ -598,6 +636,9 @@ def distill_pretrain(trainer, phase_id: int, cfg: Optional[dict] = None, checkpo
             def prepare(o: dict, r: torch.Tensor, b: dict) -> dict:
                 """Rows to fit / report on: copies, teacher anchors, soft actions, physics features."""
                 cf_rows = ~goalkeeper_rows(o) if cfg.get("counterfactual_skip_goalkeeper") else None
+                if role_bc and cfg["counterfactual"]:
+                    bc_rows, _ = role_bc_rows(o, b, role_bc)
+                    cf_rows = (~bc_rows) if cf_rows is None else (cf_rows & ~bc_rows)
                 d = build_copies(o, r, phases, bool(cfg["counterfactual"]), float(cfg["counterfactual_weight"]),
                                  counterfactual_rows=cf_rows)
                 attach_role_bc(d, b, role_bc)
@@ -619,8 +660,11 @@ def distill_pretrain(trainer, phase_id: int, cfg: Optional[dict] = None, checkpo
                          if hold_frac > 0 else None)
             if hold_rows is not None and bool(hold_rows.any()):
                 fit_rows = ~hold_rows
-                hold = prepare({k: v[hold_rows] for k, v in obs.items()}, returns[hold_rows], {})
-                data = prepare({k: v[fit_rows] for k, v in obs.items()}, returns[fit_rows], {})
+                def _bc_part(rows):
+                    return {k: batch[k][rows] for k in ("bc_labels", "bc_sources")
+                            if batch.get(k) is not None and len(batch[k]) == len(rows)}
+                hold = prepare({k: v[hold_rows] for k, v in obs.items()}, returns[hold_rows], _bc_part(hold_rows))
+                data = prepare({k: v[fit_rows] for k, v in obs.items()}, returns[fit_rows], _bc_part(fit_rows))
                 log.info(f"  [distill pretrain] held out {int(hold_rows.sum())} of {len(hold_rows)} rollout rows "
                          f"(whole episodes, fraction {hold_frac}): not fitted, reported per epoch")
             else:

@@ -259,13 +259,50 @@ def test_distill_pretrain_with_a_rules_taught_keeper(mixed_config, monkeypatch, 
     assert after_unweighted == pytest.approx(after / 0.5, abs=2e-3)
 
 
-def test_role_bc_needs_counterfactual_off(mixed_config):
-    from footballcoach.ai.ppo.distill_pretrain import distill_pretrain
-    from footballcoach.ai.ppo.ppo_trainer import PPOTrainer
-    trainer = PPOTrainer.from_config(device=torch.device("cpu"))
-    with pytest.raises(ValueError, match="counterfactual off"):
-        distill_pretrain(trainer, phase_id=1, cfg={"teachers": {1: "x", 2: "x"}, "counterfactual": True,
-                                                   "role_bc": {"goalkeeper": 1.0}})
+def test_role_bc_rows_get_no_counterfactual_copy_and_no_teacher_kl():
+    """role_bc with counterfactuals on (2026-12-08): the rules-taught rows
+    keep bc_w = coeff and kl_w = 0, and build_copies is told to leave them out
+    of the task-id-swapped copies (such a copy would have no teacher)."""
+    from footballcoach.ai.ppo.distill_pretrain import attach_role_bc, build_copies, role_bc_rows
+    from footballcoach.ai.ppo.bc_sources import source_id
+    from footballcoach.ai.obs.schema import GLOBAL_FEATURE_DIM, PLAYER_FEATURE_DIM, MAX_OTHER_PLAYERS
+    from footballcoach.ai.ppo.distill import task_id_column
+    n = 6
+    obs = {"self_feat": torch.zeros(n, PLAYER_FEATURE_DIM), "other_feat": torch.zeros(n, MAX_OTHER_PLAYERS, PLAYER_FEATURE_DIM),
+           "global_feat": torch.zeros(n, GLOBAL_FEATURE_DIM)}
+    obs["global_feat"][:, task_id_column(2)] = 1.0
+    sid = source_id(2, "goalkeeper")
+    src = torch.tensor([sid, 0, sid, 0, 0, sid])
+    from footballcoach.ai.ppo.bc import BC_LABEL_DIM
+    batch = {"bc_sources": src, "bc_labels": torch.zeros(n, BC_LABEL_DIM)}
+    mask, _ = role_bc_rows(obs, batch, {"goalkeeper": 2.0})
+    assert mask.tolist() == [True, False, True, False, False, True]
+    d = build_copies(obs, torch.zeros(n), (1, 2), True, 0.3, counterfactual_rows=~mask)
+    attach_role_bc(d, batch, {"goalkeeper": 2.0})
+    assert int(d["is_cf"].sum()) == 3                       # only the 3 teacher-taught rows are copied
+    assert d["bc_w"][:n].tolist() == [2.0, 0, 2.0, 0, 0, 2.0]
+    assert d["kl_w"][:n][mask].tolist() == [0.0, 0.0, 0.0]
+    assert float(d["bc_w"][n:].abs().sum()) == 0.0         # copies are never BC-taught
+
+
+def test_role_bc_off_ball_with_teammate_only_selects_supporting_attackers():
+    from footballcoach.ai.ppo.distill_pretrain import _player_field, role_bc_rows
+    from footballcoach.ai.ppo.bc_sources import source_id
+    from footballcoach.ai.obs.schema import PLAYER_FEATURE_DIM, MAX_OTHER_PLAYERS
+    # The filter does not depend on the role: use the keeper's (always configured) BC source.
+    sid = source_id(2, "goalkeeper")
+    n = 4
+    sf = torch.zeros(n, PLAYER_FEATURE_DIM)
+    of = torch.zeros(n, MAX_OTHER_PLAYERS, PLAYER_FEATURE_DIM)
+    sf[1, _player_field("has_possession")] = 1.0           # row 1: on the ball
+    for r in (0, 1, 3):                                      # rows 0, 1, 3 have an outfield teammate
+        of[r, 0, _player_field("exists")] = 1.0
+        of[r, 0, _player_field("is_own_team")] = 1.0
+    of[3, 0, _player_field("is_goalkeeper")] = 1.0          # row 3: the teammate is a keeper
+    mask, coeff = role_bc_rows({"self_feat": sf, "other_feat": of}, {"bc_sources": torch.full((n,), sid)},
+                               {"goalkeeper": (1.5, True)})
+    assert mask.tolist() == [True, False, False, False]
+    assert coeff[0] == 1.5
 
 
 def _neural_keeper_no_keeper_config(mixed_config, monkeypatch, tmp_path):

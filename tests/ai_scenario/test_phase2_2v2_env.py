@@ -286,3 +286,56 @@ def test_attacker_2_own_attribute_tier_overrides_the_attackers():
             assert m0.player_by_id(pid).attributes == m1.player_by_id(pid).attributes
             assert m0.player_by_id(pid).position == m1.player_by_id(pid).position
         assert m0.player_by_id("attacker_2").position == m1.player_by_id("attacker_2").position
+
+
+def test_attribute_tiers_2v2_apply_only_to_trials_with_the_second_attacker():
+    from footballcoach.ui.scenarios import build_1v2_scenario
+    base = {"attacker": ["boosted"], "defender": ["patsy"], "keeper": ["patsy"]}
+    t2 = {"attacker": ["championship"], "attacker_2": ["premier_league"], "defender": ["premier_league"], "keeper": ["patsy"]}
+    seen2 = seen1 = 0
+    for seed in range(60):
+        plain = build_1v2_scenario(seed=seed, second_attacker_prob=0.5, attribute_tiers=base)
+        m = build_1v2_scenario(seed=seed, second_attacker_prob=0.5, attribute_tiers=base, attribute_tiers_2v2=t2)
+        # Positions never depend on the tiers.
+        for p, q in zip(plain.players, m.players):
+            assert p.position == q.position
+        if m.player_by_id_or_none("attacker_2") is None:
+            seen1 += 1
+            for p, q in zip(plain.players, m.players):
+                assert p.attributes == q.attributes  # 1v2 trial: unchanged
+        else:
+            seen2 += 1
+    assert seen1 > 10 and seen2 > 10
+
+
+def test_no_second_attacker_draw_is_unchanged_by_moving_the_presence_draw():
+    # second_attacker_prob 0: byte-identical to the original 1v2 (no extra draws).
+    from footballcoach.ui.scenarios import build_1v2_scenario
+    for seed in range(20):
+        a = build_1v2_scenario(seed=seed)
+        b = build_1v2_scenario(seed=seed, attribute_tiers_2v2={"attacker": ["patsy"]})
+        assert [(p.player_id, p.position, p.attributes) for p in a.players] == [(p.player_id, p.position, p.attributes) for p in b.players]
+        assert a.rng.random() == b.rng.random()
+
+
+def test_controllers_2v2_replace_the_role_weights_only_in_2v2_trials():
+    import random
+    from footballcoach.ai.curriculum.envs import build_role_env
+    from footballcoach.ai.curriculum.phases import PHASES_BY_ID
+    env = build_role_env(PHASES_BY_ID[2])
+    env.controller_weights = {"attacker": {"rules": 1, "neural": 1}, "defender": {"rules": 1, "neural": 0},
+                              "goalkeeper": {"rules": 1, "neural": 1}}
+    env.controller_weights_2v2 = {"defender": {"rules": 0, "neural": 1}}
+    env.sample_action_fn = lambda obs, **kw: (_ for _ in ()).throw(AssertionError("not called at reset"))
+    two = one = 0
+    for k in range(40):
+        env.scenario_kwargs = {**env.scenario_kwargs, "second_attacker_prob": 0.5, "no_keeper_prob": 0.0}
+        env.rng = random.Random(k)
+        env.reset(seed=900 + k)
+        if "attacker_2" in env.episode_roles:
+            two += 1
+            assert env.episode_controllers["defender"] == "neural"
+        else:
+            one += 1
+            assert env.episode_controllers["defender"] == "rules"
+    assert two > 5 and one > 5

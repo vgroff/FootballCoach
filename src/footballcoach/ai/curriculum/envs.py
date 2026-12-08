@@ -99,6 +99,7 @@ def build_role_env(phase: CurriculumPhase, *, controller_weights: Optional[dict]
         phase_name=phase.name,
         optional_roles=phase.optional_roles,
         optional_players=phase.optional_players,
+        controller_weights_2v2=(None if controller_weights is not None else env_cfg.get("controllers_2v2")),
         # Scenario build kwargs from the phase's config (e.g. phase 2's
         # attribute_tiers / stamina_range: per-episode player variety).
         # (ScenarioEnv collects these as **scenario_kwargs and forwards them to the build.)

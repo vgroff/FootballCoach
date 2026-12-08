@@ -99,6 +99,7 @@ class RoleScenarioEnv(ScenarioEnv):
         max_episode_s: float,
         optional_roles=frozenset(),
         optional_players=frozenset(),
+        controller_weights_2v2: Optional[dict] = None,
         **kwargs,
     ):
         if not roles:
@@ -117,6 +118,13 @@ class RoleScenarioEnv(ScenarioEnv):
         # the scenario left out (set at reset).
         self.episode_roles: dict[str, str] = dict(roles)
         self.controller_weights = controller_weights
+        # Per-role weights that REPLACE controller_weights[role] in an episode
+        # where an optional player is present (phase 2's attacker_2: the 2v2
+        # trials), e.g. a defender that is always the network there. Roles not
+        # listed keep controller_weights. None = the same weights everywhere.
+        if controller_weights_2v2:
+            _validate_controller_weights({r: r for r in controller_weights_2v2}, controller_weights_2v2)
+        self.controller_weights_2v2 = dict(controller_weights_2v2 or {})
         self.reward_table = reward_table
         self.outcome_keys = tuple(outcome_keys)
         self._classify_outcome = classify_outcome
@@ -295,9 +303,16 @@ class RoleScenarioEnv(ScenarioEnv):
             if key not in known:
                 raise ValueError(f"controller override for {key!r}: neither a role nor a player id of {self.phase_name}")
 
+        extra_present = any(pid in self.optional_players for pid in self.episode_roles)
+
+        def _weights(role: str) -> dict:
+            if extra_present and role in self.controller_weights_2v2:
+                return self.controller_weights_2v2[role]
+            return self.controller_weights[role]
+
         def _can_be_neural(pid: str, role: str) -> bool:
             pinned = self._pinned_controller(pid, role)
-            return pinned == "neural" if pinned is not None else float(self.controller_weights[role].get("neural", 0)) > 0
+            return pinned == "neural" if pinned is not None else float(_weights(role).get("neural", 0)) > 0
 
         if self.require_neural_player and not any(_can_be_neural(p, r) for p, r in self.episode_roles.items()):
             raise ValueError(f"{self.phase_name}: require_neural_player is set but no role can be neural")
@@ -305,7 +320,7 @@ class RoleScenarioEnv(ScenarioEnv):
             out = {}
             for pid, role in self.episode_roles.items():
                 ctrl = self._pinned_controller(pid, role)
-                out[pid] = ctrl if ctrl is not None else roll_controller(self.controller_weights[role], rng)
+                out[pid] = ctrl if ctrl is not None else roll_controller(_weights(role), rng)
             if not self.require_neural_player or "neural" in out.values():
                 return out
 
