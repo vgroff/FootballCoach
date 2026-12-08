@@ -3008,6 +3008,7 @@ class Renderer:
         open_choice_folder: "str | None" = None,
         dropdown_scroll: int = 0,
         type_ahead_query: str = "",
+        page_scroll: int = 0,
     ) -> tuple[dict[str, tuple[pygame.Rect, pygame.Rect]], int, "DropdownScrollbar | None"]:
         """Draws the scenario-parameter adjustment screen. Returns
         ``(button_rects, clamped_dropdown_scroll, scrollbar_geom)`` —
@@ -3062,6 +3063,14 @@ class Renderer:
         row_h = max(32, min(44, available_h // max(n_rows, 1)))
         btn_h = max(22, row_h - 10)
         start_y = 100
+        # Page scrolling (2026-12-08): when the rows do not fit, show a window
+        # of them (``page_scroll`` = first row shown, clamped here and kept in
+        # ``self.params_page_scroll`` for the caller) with a scrollbar.
+        visible_rows = max(1, (sh - start_y - 80) // row_h)  # leaves room for Start / Back below
+        overflow = n_rows > visible_rows
+        page_scroll = max(0, min(int(page_scroll), n_rows - visible_rows)) if overflow else 0
+        self.params_page_scroll = page_scroll
+        shown = range(page_scroll, min(n_rows, page_scroll + visible_rows))
         btn_w = 32
         gap = 12
 
@@ -3079,7 +3088,9 @@ class Renderer:
         mouse_pos = pygame.mouse.get_pos()
 
         for i, param in enumerate(params):
-            y = start_y + i * row_h
+            if i not in shown:
+                continue  # scrolled out of view: not drawn, not clickable
+            y = start_y + (i - page_scroll) * row_h
             label_surf = self.hud_font.render(param.label, True, style.HUD_TEXT)
             surface.blit(label_surf, (col_label_x, y + (row_h - label_surf.get_height()) // 2))
 
@@ -3264,7 +3275,7 @@ class Renderer:
             open_idx = params.index(open_param) if open_param is not None else -1
             list_w = 200 + btn_w + gap
             list_x = col_minus_x
-            open_y = start_y + open_idx * row_h + row_h  # just below the row
+            open_y = start_y + (open_idx - page_scroll) * row_h + row_h  # just below the row
 
             if isinstance(open_param, ScenarioChoiceParam):
                 current = values.get(open_param.name, open_param.default)
@@ -3309,7 +3320,17 @@ class Renderer:
         # underneath -- not over -- these buttons, since they're drawn after;
         # spotted directly in a rendered screenshot: "Start"/"Back" sitting
         # on top of, and partly obscuring, an open dropdown's items).
-        bottom_y = start_y + len(params) * row_h + 30
+        bottom_y = start_y + len(shown) * row_h + 30
+        if overflow:
+            # Scrollbar to the right of the rows, and a hint.
+            track = pygame.Rect(col_plus_x + btn_w + 24, start_y, 8, visible_rows * row_h)
+            pygame.draw.rect(surface, (40, 40, 55), track, border_radius=4)
+            thumb_h = max(20, int(track.height * visible_rows / n_rows))
+            thumb_y = track.y + int((track.height - thumb_h) * page_scroll / max(1, n_rows - visible_rows))
+            pygame.draw.rect(surface, style.HUD_ACCENT, pygame.Rect(track.x, thumb_y, track.width, thumb_h), border_radius=4)
+            more = f"Scroll for more settings ({page_scroll + 1}-{page_scroll + len(shown)} of {n_rows})"
+            hint = self.hud_font.render(more, True, (130, 130, 150))
+            surface.blit(hint, ((sw - hint.get_width()) // 2, start_y - hint.get_height() - 6))
         if dropdown_bottom_y is not None:
             bottom_y = max(bottom_y, dropdown_bottom_y + 20)
         start_rect = pygame.Rect(sw // 2 - 110, bottom_y, 100, 38)

@@ -102,6 +102,8 @@ class ScenarioParamsUIState:
     scrollbar_geom: "DropdownScrollbar | None" = None  # geometry of the open list's drag thumb, refreshed every draw
     scrollbar_dragging: bool = False
     type_ahead_buffer: str = ""  # in-progress "type to search" text for whichever list is open
+    page_scroll: int = 0  # first parameter row shown when the rows overflow the screen (wheel with no list open)
+    page_wheel_accum: float = 0.0
     type_ahead_last_ms: int = 0  # pygame.time.get_ticks() of the last keystroke, for the reset-after-a-pause timeout
 
     def reset_for(self, definition: scenarios.ScenarioDefinition) -> None:
@@ -115,6 +117,8 @@ class ScenarioParamsUIState:
         self.scrollbar_geom = None
         self.scrollbar_dragging = False
         self.type_ahead_buffer = ""
+        self.page_scroll = 0
+        self.page_wheel_accum = 0.0
 
     def close_dropdown_list(self) -> None:
         """Reset per-list transient state (scroll, drag, search) whenever the
@@ -389,6 +393,15 @@ class App:
         """
         ui = self._scenario_params_ui
         if ui.open_choice_param is None:
+            # No list open: the wheel scrolls the parameter rows themselves
+            # (the renderer clamps the offset and reports it back).
+            precise = getattr(event, "precise_y", None)
+            delta = float(precise) if precise else float(event.y)
+            ui.page_wheel_accum -= delta
+            step = int(ui.page_wheel_accum)
+            if step != 0:
+                ui.page_scroll = max(0, ui.page_scroll + step)
+                ui.page_wheel_accum -= step
             return
         precise = getattr(event, "precise_y", None)
         delta = float(precise) if precise else float(event.y)
@@ -1347,7 +1360,9 @@ class App:
             open_choice_folder=ui.open_choice_folder,
             dropdown_scroll=ui.dropdown_scroll,
             type_ahead_query=ui.type_ahead_buffer,
+            page_scroll=ui.page_scroll,
         )
+        ui.page_scroll = getattr(self.renderer, "params_page_scroll", ui.page_scroll)
 
     def _draw_help_button(self) -> None:
         self.help_button_rect = pygame.Rect(self.camera.screen_width - 100, 8, 90, 32)
