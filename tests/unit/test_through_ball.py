@@ -102,3 +102,30 @@ def test_2v2_scenario_late_pass_restricts_b():
                 restricted += "atk_b" in m.offside_state.restricted
                 break
     assert restricted == 5
+
+
+def test_overrun_past_the_run_end_is_predicted():
+    # A runner sprinting through his target brakes there and stops v^2 / 2a
+    # further on; the meeting point may lie in that overrun, never beyond it.
+    target = Vector3(10.0, 5.0, 0.0)
+    v, a = 8.0, 12.0
+    plan = _plan(Vector3(0.0, -5.0, 0.0), Vector3(6.0, 5.0, 0.0), Vector3(v, 0.0, 0.0),
+                 ThroughBallParams(arrival_speed_mps=3.0), receiver_target=target, receiver_brake_mps2=a)
+    assert plan is not None
+    assert plan.aim_point.x <= target.x + v * v / (2 * a) + 1e-6
+
+
+def test_2v2_carry_then_through_ball_reaches_b():
+    # Regression (user, 2026-12-08): with a carry delay B is near his run end
+    # when the pass is played; the ball used to go behind him (planner assumed
+    # he stops dead at the target, he actually overruns it while braking).
+    from footballcoach.ui.scenarios import build_2v2_scenario
+    received = 0
+    for _ in range(10):
+        m = build_2v2_scenario(pass_mode="through", pass_delay_s=0.5, tb_lead_scale=1.05, tb_arrival_speed_mps=8.0)
+        for _ in range(240):
+            m.step()
+            if m.ball.possessed_by == "atk_b":
+                received += 1
+                break
+    assert received >= 8

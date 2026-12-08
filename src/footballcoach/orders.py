@@ -780,13 +780,23 @@ class PassOrder:
         if receiver is None:
             return None
         pp = match.passing_params
+        run = receiver.current_order if isinstance(receiver.current_order, MoveOrder) else None
+        brake = None
+        if run is not None and run.max_speed_on_arrival_mps is None:
+            # Sprints through his target, then brakes: the engine's flat
+            # braking rate (movement.effective_acceleration x standstill boost).
+            from footballcoach.engine.movement import effective_acceleration
+            mp = match.movement_params
+            brake = effective_acceleration(
+                mp, receiver.attributes.acceleration, receiver.stamina, receiver.is_goalkeeper,
+            ) * mp.standstill_decel_multiplier
         return plan_through_ball(
             player.position, receiver.position, receiver.velocity, self.through_ball,
             dt_s=match.dt_s, ball_params=match.ball_physics_params,
             min_speed_mps=pp.min_speed_mps, max_speed_mps=pp.max_speed_mps,
             half_length_m=match.pitch.half_length, half_width_m=match.pitch.half_width,
-            receiver_target=(receiver.current_order.target_position
-                             if isinstance(receiver.current_order, MoveOrder) else None),
+            receiver_target=run.target_position if run is not None else None,
+            receiver_brake_mps2=brake,
         )
 
     def execute(self, player: "Player", match: "Match", dt: float) -> bool:

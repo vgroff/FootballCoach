@@ -16,8 +16,9 @@ the ball first reaches the receiver's projected run, and keeps the speed whose
 ball arrives there closest to ``arrival_speed_mps``.
 
 Receiver model: a straight run at his current speed, toward ``receiver_target``
-when given (he stops there; e.g. the end of his MoveOrder), else along his
-current velocity. The meeting point is that run's point scaled by
+when given (the end of his MoveOrder; he then brakes to a stop at
+``receiver_brake_mps2``, overrunning it, or stops dead there when that is
+None), else along his current velocity. The meeting point is that run's point scaled by
 ``lead_scale`` from his position (1 = exactly onto the run, < 1 = behind it
 toward his feet, > 1 = further into space ahead of him).
 """
@@ -82,6 +83,7 @@ def plan_through_ball(
     half_length_m: float = float("inf"),
     half_width_m: float = float("inf"),
     receiver_target: Optional[Vector3] = None,
+    receiver_brake_mps2: Optional[float] = None,
 ) -> Optional[ThroughBallPlan]:
     """Best plan, or None when no launch speed in [min, max] meets the run
     within ``max_lead_s`` at a point inside the pitch (``pitch_margin_m``
@@ -97,6 +99,21 @@ def plan_through_ball(
     else:
         run_len = float("inf")
         ux, uy = (receiver_vel.x / speed_r, receiver_vel.y / speed_r) if speed_r > GEOM_ZERO_EPS else (0.0, 0.0)
+    # Overrun: a runner who reaches his target at full speed (a MoveOrder with
+    # no arrival speed) only starts braking there, at receiver_brake_mps2 (the
+    # engine's flat braking rate), and stops v^2 / 2a further on. None = he
+    # stops dead at the target.
+    t_reach = run_len / speed_r if speed_r > GEOM_ZERO_EPS else 0.0
+    brake = receiver_brake_mps2 if (receiver_brake_mps2 and receiver_target is not None) else None
+
+    def _along(t: float) -> float:
+        if t <= t_reach or run_len == float("inf"):
+            return speed_r * t
+        if brake is None:
+            return run_len
+        tb_ = min(t - t_reach, speed_r / brake)
+        return run_len + speed_r * tb_ - 0.5 * brake * tb_ * tb_
+
     px, py = passer_pos.x, passer_pos.y
     best: Optional[ThroughBallPlan] = None
     n = int((max_speed_mps - min_speed_mps) / tb.speed_step_mps) + 1
@@ -106,7 +123,7 @@ def plan_through_ball(
         prev_gap = None
         for k, (dist, speed) in enumerate(profile):
             t = (k + 1) * dt_s
-            along = min(speed_r * t, run_len) * tb.lead_scale
+            along = _along(t) * tb.lead_scale
             mx, my = rx + ux * along, ry + uy * along
             gap = dist - ((mx - px) ** 2 + (my - py) ** 2) ** 0.5
             # Every sign change of (ball distance - distance to the runner's

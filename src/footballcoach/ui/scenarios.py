@@ -787,8 +787,8 @@ def build_2v2_scenario(
     if pass_power_multiplier is None: pass_power_multiplier = float(_cfg.get("pass_power_multiplier", 1.5))
     if pass_mode is None: pass_mode = str(_cfg.get("pass_mode", "through"))
     if pass_delay_s is None: pass_delay_s = float(_cfg.get("pass_delay_s", 0.0))
-    if tb_arrival_speed_mps is None: tb_arrival_speed_mps = float(_cfg.get("tb_arrival_speed_mps", 6.0))
-    if tb_lead_scale is None: tb_lead_scale = float(_cfg.get("tb_lead_scale", 1.0))
+    if tb_arrival_speed_mps is None: tb_arrival_speed_mps = float(_cfg.get("tb_arrival_speed_mps", 8.0))
+    if tb_lead_scale is None: tb_lead_scale = float(_cfg.get("tb_lead_scale", 1.05))
     if tb_max_lead_s is None: tb_max_lead_s = float(_cfg.get("tb_max_lead_s", 3.0))
     if tb_pitch_margin_m is None: tb_pitch_margin_m = float(_cfg.get("tb_pitch_margin_m", 2.0))
 
@@ -2370,8 +2370,8 @@ def _build_2v2_params() -> list:
         ScenarioParam("pass_power_multiplier", "Pass power multiplier (led mode)", 0.5, 5.0, 0.1, float(c.get("pass_power_multiplier", 1.5))),
         ScenarioChoiceParam("pass_mode", "Pass mode", ("through", "led"), str(c.get("pass_mode", "through"))),
         ScenarioParam("pass_delay_s", "A carries before passing (s)", 0.0, 5.0, 0.1, float(c.get("pass_delay_s", 0.0))),
-        ScenarioParam("tb_arrival_speed_mps", "Through ball: arrival speed (m/s)", 0.5, 15.0, 0.5, float(c.get("tb_arrival_speed_mps", 6.0))),
-        ScenarioParam("tb_lead_scale", "Through ball: lead (1 = onto run, >1 ahead)", 0.0, 2.0, 0.05, float(c.get("tb_lead_scale", 1.0))),
+        ScenarioParam("tb_arrival_speed_mps", "Through ball: arrival speed (m/s)", 0.5, 15.0, 0.5, float(c.get("tb_arrival_speed_mps", 8.0))),
+        ScenarioParam("tb_lead_scale", "Through ball: lead (1 = onto run, >1 ahead)", 0.0, 2.0, 0.05, float(c.get("tb_lead_scale", 1.05))),
         ScenarioParam("tb_max_lead_s", "Through ball: max travel time (s)", 0.5, 5.0, 0.1, float(c.get("tb_max_lead_s", 3.0))),
         ScenarioParam("tb_pitch_margin_m", "Through ball: margin inside lines (m)", 0.0, 10.0, 0.5, float(c.get("tb_pitch_margin_m", 2.0))),
     ]
