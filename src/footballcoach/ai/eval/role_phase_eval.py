@@ -70,13 +70,26 @@ def trained_roles(phase: CurriculumPhase) -> set[str]:
     return {role for role, w in ctrl.items() if float(w.get("neural", 0)) > 0}
 
 
+def _role_of_key(phase: CurriculumPhase, key: str) -> str:
+    """A spec controller key's role: a role name is itself, a player id
+    (e.g. "attacker_2") maps to his role."""
+    roles = set(phase.roles.values())
+    if key in roles:
+        return key
+    if key in phase.roles:
+        return phase.roles[key]
+    raise ValueError(f"{phase.name}: controller key {key!r} is neither a role nor a player id")
+
+
 def specs_to_evaluate(phase: CurriculumPhase) -> list[dict]:
     """The rules-only specs, plus each spec whose neural roles this run ALL
     trains (a spec pairing a trained role with an untrained neural one, e.g.
-    the AI attacker vs a never-trained AI keeper, says nothing about the run)."""
+    the AI attacker vs a never-trained AI keeper, says nothing about the run).
+    A player-id key counts as his role."""
     trained = trained_roles(phase)
     return [s for s in phase.eval_specs
-            if is_rules_only(s) or all(r in trained for r, c in s["controllers"].items() if c == "neural")]
+            if is_rules_only(s)
+            or all(_role_of_key(phase, k) in trained for k, c in s["controllers"].items() if c == "neural")]
 
 
 def run_role_phase_eval(phase: CurriculumPhase, spec: dict, sample_action_fn, seeds=None,
@@ -89,10 +102,14 @@ def run_role_phase_eval(phase: CurriculumPhase, spec: dict, sample_action_fn, se
 
     controllers = dict(spec["controllers"])
     roles = set(phase.roles.values())
-    if set(controllers) != roles:
-        raise ValueError(f"{phase.name}/{spec['name']}: controllers must pin exactly the roles {sorted(roles)}")
+    role_keys = {k for k in controllers if k in roles}
+    for k in controllers:
+        _role_of_key(phase, k)  # raises on an unknown key
+    if role_keys != roles:
+        raise ValueError(f"{phase.name}/{spec['name']}: controllers must pin every role {sorted(roles)} "
+                         "(player-id keys may refine a role's pin)")
     seeds, repeats_per_seed = _resolve(phase, seeds, repeats_per_seed)
-    weights = {role: {ctrl: 1} for role, ctrl in controllers.items()}
+    weights = {role: {controllers[role]: 1} for role in roles}
     last_env = {}
 
     def _factory(seed: int, _swap: bool):

@@ -61,7 +61,8 @@ def test_role_env_runs_an_episode_without_the_keeper(monkeypatch):
 def test_role_env_with_the_keeper_is_unchanged(monkeypatch):
     env = _env_with(monkeypatch, 0.0)
     env.reset(seed=3)
-    assert env.episode_roles == dict(PHASE2.roles)
+    # _env_with's scenario_kwargs leave second_attacker_prob at the builder's 0.0.
+    assert env.episode_roles == {pid: r for pid, r in PHASE2.roles.items() if pid != "attacker_2"}
     assert env.episode_tag == "phase2_1v2[attacker=rules,defender=rules,goalkeeper=rules]"
 
 

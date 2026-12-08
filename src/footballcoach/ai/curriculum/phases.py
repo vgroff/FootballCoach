@@ -43,14 +43,20 @@ class CurriculumPhase:
             phase uses (curriculum/envs.py OUTCOME_KINDS).
         eval_specs: role-based phases only: the periodic seeded evals, each
             {"name": ..., "controllers": {role: "rules" | "neural"}} pinning
-            every role (ai/eval/role_phase_eval.py). A spec with no neural
-            role is a rules baseline. A spec may also carry "scenario_kwargs",
-            overriding the configured build kwargs for that eval (e.g.
-            {"no_keeper_prob": 1.0}).
+            every role (ai/eval/role_phase_eval.py). A role key pins every
+            player of that role; a key naming a player id that is not itself
+            a role name (e.g. "attacker_2") pins that one player and wins
+            over his role's pin. A spec with no neural player is a rules
+            baseline. A spec may also carry "scenario_kwargs", overriding the
+            configured build kwargs for that eval (e.g. {"no_keeper_prob": 1.0}).
         optional_roles: roles the scenario may leave out of an episode (e.g.
             phase 2's goalkeeper under ``no_keeper_prob``). Such an episode
             simply has no player in that role; a missing role NOT listed here
             is an error.
+        optional_players: player ids the scenario may leave out, whatever
+            their role (e.g. phase 2's second attacker ``attacker_2`` under
+            ``second_attacker_prob``: optional, while the role "attacker" --
+            the first attacker, on the ball -- is not).
     """
     name: str
     phase_id: int
@@ -64,6 +70,7 @@ class CurriculumPhase:
     outcome_kind: str = ""
     eval_specs: list[dict] = field(default_factory=list)
     optional_roles: frozenset = frozenset()
+    optional_players: frozenset = frozenset()
 
     @property
     def is_role_based(self) -> bool:
@@ -133,35 +140,57 @@ PHASE_2_1V2 = CurriculumPhase(
         "each role's controller (rules / neural) is rolled per episode from "
         "curriculum.phase2.controllers."
     ),
-    roles={"attacker": "attacker", "defender": "defender", "keeper": "goalkeeper"},
+    # attacker_2 (phase2_2v2_plan.md): the second attacker of a "2v2" trial
+    # (scenario_kwargs second_attacker_prob), same role as the first: same
+    # task id, same reward table, same terminal outcome. Last, so the trainee
+    # order of the three original roles is unchanged.
+    roles={"attacker": "attacker", "defender": "defender", "keeper": "goalkeeper", "attacker_2": "attacker"},
     config_key="phase2",
     outcome_kind="attack_defence",
     # The main specs always keep the keeper (comparable with runs before
     # no_keeper_prob); the *_no_keeper specs are the empty-goal case alone.
     eval_specs=[
         {"name": "rules_baseline", "controllers": {"attacker": "rules", "defender": "rules", "goalkeeper": "rules"},
-         "scenario_kwargs": {"no_keeper_prob": 0.0}},
+         "scenario_kwargs": {"no_keeper_prob": 0.0, "second_attacker_prob": 0.0}},
         {"name": "attacker_vs_rules", "controllers": {"attacker": "neural", "defender": "rules", "goalkeeper": "rules"},
-         "scenario_kwargs": {"no_keeper_prob": 0.0}},
+         "scenario_kwargs": {"no_keeper_prob": 0.0, "second_attacker_prob": 0.0}},
         {"name": "defender_vs_rules", "controllers": {"attacker": "rules", "defender": "neural", "goalkeeper": "rules"},
-         "scenario_kwargs": {"no_keeper_prob": 0.0}},
+         "scenario_kwargs": {"no_keeper_prob": 0.0, "second_attacker_prob": 0.0}},
         # Neural keeper (2026-11-19): vs the rules attacker (compare rules_baseline)
         # and vs the AI attacker (compare attacker_vs_rules, the same attacker
         # against the rules keeper). Evaluated whenever the keeper trains.
         {"name": "goalkeeper_vs_rules", "controllers": {"attacker": "rules", "defender": "rules", "goalkeeper": "neural"},
-         "scenario_kwargs": {"no_keeper_prob": 0.0}},
+         "scenario_kwargs": {"no_keeper_prob": 0.0, "second_attacker_prob": 0.0}},
         {"name": "attacker_vs_ai_keeper", "controllers": {"attacker": "neural", "defender": "rules", "goalkeeper": "neural"},
-         "scenario_kwargs": {"no_keeper_prob": 0.0}},
+         "scenario_kwargs": {"no_keeper_prob": 0.0, "second_attacker_prob": 0.0}},
         # All three roles neural (user, 2026-11-20: the most interesting
         # overall view -- scored / saved / defended in the all-AI game).
         {"name": "all_neural", "controllers": {"attacker": "neural", "defender": "neural", "goalkeeper": "neural"},
-         "scenario_kwargs": {"no_keeper_prob": 0.0}},
+         "scenario_kwargs": {"no_keeper_prob": 0.0, "second_attacker_prob": 0.0}},
         {"name": "rules_baseline_no_keeper", "controllers": {"attacker": "rules", "defender": "rules", "goalkeeper": "rules"},
-         "scenario_kwargs": {"no_keeper_prob": 1.0}},
+         "scenario_kwargs": {"no_keeper_prob": 1.0, "second_attacker_prob": 0.0}},
         {"name": "attacker_vs_rules_no_keeper", "controllers": {"attacker": "neural", "defender": "rules", "goalkeeper": "rules"},
-         "scenario_kwargs": {"no_keeper_prob": 1.0}},
+         "scenario_kwargs": {"no_keeper_prob": 1.0, "second_attacker_prob": 0.0}},
+        # "2v2" (agent_plans/phase2_2v2_plan.md section 7): always a second
+        # attacker. The specs above pin second_attacker_prob 0.0, so they stay
+        # comparable with every run before it existed.
+        {"name": "rules_baseline_2v2", "controllers": {"attacker": "rules", "defender": "rules", "goalkeeper": "rules"},
+         "scenario_kwargs": {"no_keeper_prob": 0.0, "second_attacker_prob": 1.0}},
+        {"name": "attackers_vs_rules_2v2", "controllers": {"attacker": "neural", "defender": "rules", "goalkeeper": "rules"},
+         "scenario_kwargs": {"no_keeper_prob": 0.0, "second_attacker_prob": 1.0}},
+        # Probe P2: a rules attacker on the ball, the neural second attacker.
+        {"name": "b_neural_a_rules_2v2",
+         "controllers": {"attacker": "rules", "attacker_2": "neural", "defender": "rules", "goalkeeper": "rules"},
+         "scenario_kwargs": {"no_keeper_prob": 0.0, "second_attacker_prob": 1.0}},
+        {"name": "defender_vs_rules_2v2", "controllers": {"attacker": "rules", "defender": "neural", "goalkeeper": "rules"},
+         "scenario_kwargs": {"no_keeper_prob": 0.0, "second_attacker_prob": 1.0}},
+        {"name": "keeper_vs_rules_2v2", "controllers": {"attacker": "rules", "defender": "rules", "goalkeeper": "neural"},
+         "scenario_kwargs": {"no_keeper_prob": 0.0, "second_attacker_prob": 1.0}},
+        {"name": "all_neural_2v2", "controllers": {"attacker": "neural", "defender": "neural", "goalkeeper": "neural"},
+         "scenario_kwargs": {"no_keeper_prob": 0.0, "second_attacker_prob": 1.0}},
     ],
     optional_roles=frozenset({"goalkeeper"}),
+    optional_players=frozenset({"attacker_2"}),
 )
 
 # Future phases (stubs for reference, not yet implemented):

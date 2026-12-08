@@ -46,21 +46,33 @@ def test_the_eval_plan_is_the_phase1_budget_on_the_phase_seed_range():
     assert len(seeds) == cfg["eval"]["eval_n_seeds"] and repeats == cfg["eval"]["eval_repeats_per_seed"]
 
 
+def _names(specs, two_v_two=False):
+    return [s["name"] for s in specs if s["name"].endswith("_2v2") == two_v_two]
+
+
 def test_only_specs_of_trained_roles_are_evaluated(controllers):
     controllers(NEURAL_ATTACKER)
-    assert [s["name"] for s in rpe.specs_to_evaluate(PHASE2)] == [
+    assert _names(rpe.specs_to_evaluate(PHASE2), two_v_two=True) == [
+        "rules_baseline_2v2", "attackers_vs_rules_2v2", "b_neural_a_rules_2v2"]
+    controllers({r: {"rules": 1, "neural": 1} for r in ("attacker", "defender", "goalkeeper")})
+    assert _names(rpe.specs_to_evaluate(PHASE2), two_v_two=True) == [
+        n for n in SPECS if n.endswith("_2v2")]
+    # The 1v2 specs, as before the 2v2 existed:
+    controllers(NEURAL_ATTACKER)
+    assert _names(rpe.specs_to_evaluate(PHASE2)) == [
         "rules_baseline", "attacker_vs_rules", "rules_baseline_no_keeper", "attacker_vs_rules_no_keeper"]
     controllers({**NEURAL_ATTACKER, "defender": {"rules": 1, "neural": 2}})
     keeper_specs = ["goalkeeper_vs_rules", "attacker_vs_ai_keeper"]
-    assert [s["name"] for s in rpe.specs_to_evaluate(PHASE2)] == [
-        n for n in SPECS if n not in keeper_specs + ["all_neural"]]
+    assert _names(rpe.specs_to_evaluate(PHASE2)) == [
+        n for n in SPECS if n not in keeper_specs + ["all_neural"] and not n.endswith("_2v2")]
     controllers({**NEURAL_ATTACKER, "goalkeeper": {"rules": 1, "neural": 1}})
-    assert [s["name"] for s in rpe.specs_to_evaluate(PHASE2)] == [
+    assert _names(rpe.specs_to_evaluate(PHASE2)) == [
         "rules_baseline", "attacker_vs_rules", *keeper_specs, "rules_baseline_no_keeper", "attacker_vs_rules_no_keeper"]
     controllers({**NEURAL_ATTACKER, "defender": {"rules": 1, "neural": 2}, "goalkeeper": {"rules": 1, "neural": 1}})
-    assert [s["name"] for s in rpe.specs_to_evaluate(PHASE2)] == list(SPECS)   # all_neural needs all three
+    assert _names(rpe.specs_to_evaluate(PHASE2)) == [n for n in SPECS if not n.endswith("_2v2")]   # all_neural needs all three
     controllers({r: {"rules": 1, "neural": 0} for r in ("attacker", "defender", "goalkeeper")})
-    assert [s["name"] for s in rpe.specs_to_evaluate(PHASE2)] == ["rules_baseline", "rules_baseline_no_keeper"]
+    assert [s["name"] for s in rpe.specs_to_evaluate(PHASE2)] == [
+        "rules_baseline", "rules_baseline_no_keeper", "rules_baseline_2v2"]
 
 
 def test_explicit_seeds_with_repeats():
@@ -72,6 +84,7 @@ def test_rules_baseline_matches_the_training_env_on_the_same_seeds():
     seeds = list(range(5000, 5012))
     res = rpe.run_role_phase_eval(PHASE2, SPECS["rules_baseline"], sample_action_fn=None, seeds=seeds)
     env = build_role_env(PHASE2, controller_weights={r: {"rules": 1} for r in ("attacker", "defender", "goalkeeper")})
+    env.scenario_kwargs = {**env.scenario_kwargs, "second_attacker_prob": 0.0}   # the spec pins the 1v2
     expected = []
     for s in seeds:
         env.reset(seed=s)
@@ -94,7 +107,7 @@ def test_neural_spec_reports_the_neural_roles_reward(trainer, spec, role):
 
 
 def test_a_spec_must_pin_every_role():
-    with pytest.raises(ValueError, match="pin exactly"):
+    with pytest.raises(ValueError, match="must pin every role"):
         rpe.run_role_phase_eval(PHASE2, {"name": "x", "controllers": {"attacker": "rules"}}, None, seeds=[1])
 
 
@@ -116,9 +129,13 @@ def test_trainer_runs_every_spec_and_caches_the_rules_baseline(trainer, monkeypa
     finally:
         trainer.phase_mix = None
     # Rules-only specs run once (cached); the neural ones every time.
-    assert calls == ["rules_baseline", "attacker_vs_rules", "defender_vs_rules",
-                     "rules_baseline_no_keeper", "attacker_vs_rules_no_keeper",
-                     "attacker_vs_rules", "defender_vs_rules", "attacker_vs_rules_no_keeper"]
+    assert [c for c in calls if not c.endswith("_2v2")] == [
+        "rules_baseline", "attacker_vs_rules", "defender_vs_rules",
+        "rules_baseline_no_keeper", "attacker_vs_rules_no_keeper",
+        "attacker_vs_rules", "defender_vs_rules", "attacker_vs_rules_no_keeper"]
+    assert [c for c in calls if c.endswith("_2v2")] == [
+        "rules_baseline_2v2", "attackers_vs_rules_2v2", "b_neural_a_rules_2v2", "defender_vs_rules_2v2",
+        "attackers_vs_rules_2v2", "b_neural_a_rules_2v2", "defender_vs_rules_2v2"]
     for name in set(calls):
         assert caplog.text.count(f"[eval phase2_1v2/{name}]") == 2
 
