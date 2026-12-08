@@ -26,7 +26,7 @@ if TYPE_CHECKING:
 @dataclass
 class MatchEvent:
     time_s: float
-    event: str  # "start" | "possession_change" | "kick" | "tackle_attempt" | "ball_out" | "goal" | "consistency" | "step_reward" | "episode_end"
+    event: str  # "start" | "possession_change" | "kick" | "tackle_attempt" | "ball_out" | "goal" | "offside" | "consistency" | "step_reward" | "episode_end"
     ball_pos: tuple[float, float, float]
     # Only for "start": all players' positions keyed by player_id (values include "team")
     player_positions: Optional[dict] = None
@@ -108,6 +108,21 @@ class MatchLogger:
             player_id=new_owner.player_id if new_owner is not None else None,
             player_pos=_player_pos(new_owner) if new_owner is not None else None,
             possessor_id=new_owner.player_id if new_owner is not None else None,
+            reward_total=total,
+            reward_components=comps,
+            reward_cumulative=cumul,
+        ))
+        self._last_event_time_s = time_s
+
+    def notify_offside(self, time_s: float, ball_pos, player: "Player") -> None:
+        """An offside call (engine/offside.py): ``player`` touched the ball while restricted."""
+        total, comps, cumul = self._drain()
+        self.events.append(MatchEvent(
+            time_s=round(time_s, 3),
+            event="offside",
+            ball_pos=_vec(ball_pos),
+            player_id=player.player_id,
+            player_pos=_player_pos(player),
             reward_total=total,
             reward_components=comps,
             reward_cumulative=cumul,

@@ -872,30 +872,43 @@ Implements the goalkeeper-only "Save" behaviour from the design brief:
   far or the intercept wouldn't save meaningful time. Config keys are in
   `physics.json["goalkeeping"]`.
 
-## `offside.py` - simplified offside rule
+## `offside.py` - offside (Law 11), wired into `Match` (2026-12-08)
 
-Deliberately simplified per Idea.md's explicit instruction to capture "the
-spirit" of offside rather than the full law:
+Replaced the old "single deepest defender, judged near the ball" simplification
+(never called by anything) with the real law, per the user's calls in
+`agent_plans/pre_2v2_plan.md` section 1:
 
-- The offside line is the **single deepest defender** (`last_defender_x`),
-  which includes the goalkeeper - this is a simplification of the real law
-  (which uses the *second*-deepest outfield defender), chosen because it's
-  much simpler to compute and still captures the core "don't camp in behind
-  the last man" intent.
-- A teammate is offside if they are simultaneously *beyond* that last
-  defender **and** *beyond* the ball carrier **and** *beyond the halfway
-  line*, in the attacking direction. The halfway-line condition means a
-  player can never be offside in their own half, matching the real law -
-  without it, a defender pushed high up their own half could be flagged
-  offside against a long ball, which isn't how the actual rule works. Per
-  Idea.md: any attacker meeting all three conditions is flagged "whether or
-  not the ball was actually intended for them" - i.e. this function should
-  be called for any attacking teammate near the ball's path, not just the
-  pass's intended receiver.
-- `offside.enabled_by_default` in `physics.json` exists so training
-  scenarios can disable the rule entirely, per Idea.md's requirement, though
-  wiring that flag into `Match`'s pass-handling isn't done yet (there is no
-  pass-completion/whistle logic in `Match` yet at all - see "Known gaps").
+- Line = furthest forward (in the attacking direction) of the **second-last
+  opponent** (the keeper counts like any opponent), the **ball**, and the
+  **halfway line**. Strictly beyond = offside position; level = onside; never
+  offside in his own half. Fewer than two opponents: the missing ones count
+  as standing on the attacked goal line (one opponent sets the line, none =
+  nobody offside).
+- Judged at every touch by a teammate that sends the ball away (a kick, or a
+  deflection off him) -- the engine sees touches, not intent, so this is not
+  limited to "passes". A player's own touch never makes him offside. Every
+  teammate in an offside position at that touch becomes **restricted**
+  (`Match.offside_state.restricted`); teammates now onside are released.
+- An opponent's **deliberate** play (gaining possession -- pickup, tackle win,
+  keeper catch -- or kicking it) releases the restrictions; a deflection off
+  him or a deliberate save (`TOUCH_SAVE`, no engine call site yet: keepers
+  only catch) does not.
+- A restricted player who touches the ball is called: `Match.offside_state.call`
+  (first call kept), logged, `MatchLogger.notify_offside`. `Match` itself plays
+  on (there are no restarts); `ai/env/outcome.detect_trial_outcome` ends the
+  trial with `"offside"` (checked before everything else).
+- **Single touch hook:** `Match._on_ball_touched(player, kind)` is called by
+  `_set_possession` (every possession gain), `Player._finish_kick` (every kick
+  path: kick_direct, kick_with_direction, kick intents incl. passes/shots and
+  armed redirects), and `Match.step` for a deflection off an inactive player
+  (`resolve_ball_block_by_inactive_players` now returns the player hit).
+  `ball.last_touched_by_player_id` keeps its own meaning (last POSSESSOR;
+  a deflection does not change it -- reward attribution relies on that).
+- `Match.offside_enabled` (default True) turns all of it off. Counterfactuals
+  that snapshot/restore the match must include `offside_state`
+  (`ai/ppo/bc._counterfactual_execution`, `ai/bc/role_experts`).
+- Not modelled: "interfering with an opponent" without touching the ball;
+  restart exemptions (goal kick, throw-in, corner) -- add when restarts exist.
 
 ## `collision.py` - player-player overlap resolution
 
@@ -993,10 +1006,9 @@ them there, not in `footballcoach.engine.match`.
 
 ## Known gaps / explicitly deferred (not oversights - flagging for future work)
 
-- `PassOrder` now exists distinct from a generic `KickOrder` (see
-  `pass_ball` above), but offside checks (`check_offside_on_pass`) still
-  aren't wired into `Match` - there's no possession-change/whistle handling
-  for fouls/offside/out-of-bounds in the match loop yet.
+- Offside is judged and called in `Match` (see `offside.py` above), but
+  there is still no whistle/restart handling for fouls/offside/out-of-bounds
+  in the match loop: the scenario layer ends the trial instead.
 - No out-of-bounds (touchline/goal-line-but-not-goal) handling - a ball that
   leaves the pitch currently just keeps flying/rolling under free physics.
 - No kickoff/restart formations - `Match._reset_after_goal` just resets the

@@ -38,6 +38,10 @@ for what actually happened):
                       box with the ball.
     "course_complete" - a player's AI reports it finished its course (e.g.
                       SprintWaypointAI reaching its final waypoint).
+    "offside"       - a restricted player touched the ball (engine/offside.py,
+                      Match.offside_state.call). Checked first: the call is
+                      made at the touch, before anything that follows it
+                      (a goal from an offside touch does not count).
     "timeout"       - trial_tick reached timeout_ticks with no other outcome.
 """
 from __future__ import annotations
@@ -52,6 +56,7 @@ from footballcoach.entities.player import Team
 # their own key list, so adding a new outcome here is enough to make it show
 # up everywhere automatically.
 RAW_OUTCOME_KEYS: tuple[str, ...] = (
+    "offside",
     "goal",
     "saved",
     "miss",
@@ -64,6 +69,7 @@ RAW_OUTCOME_KEYS: tuple[str, ...] = (
 )
 
 RAW_OUTCOME_LABELS: dict[str, str] = {
+    "offside": "Offside",
     "goal": "Goals",
     "saved": "Saved",
     "miss": "Miss",
@@ -176,6 +182,14 @@ def detect_trial_outcome(
     ball = match.ball
     scoreboard = match.scoreboard
 
+    # Offside is called at the touch itself (Match._on_ball_touched), so it
+    # precedes everything that touch leads to. A caller that filters
+    # "offside" out (ScenarioLoop.terminal_outcomes) keeps seeing it for the
+    # rest of the trial; phase 1 (the only filtering caller) has no teammates
+    # and can never produce it.
+    if match.offside_state.call is not None:
+        return "offside", False
+
     # A goal must be checked before "out": Match scores it the tick the ball's
     # centre crosses the goal line inside the mouth, but a hard shot moves
     # ~0.7 m per tick, so the same tick can already put the centre more than a
@@ -284,12 +298,13 @@ ATTACK_DEFENCE_OUTCOME_KEYS: tuple[str, ...] = (
     "defence_possession",
     "shot_off_target",
     "attacker_out",
+    "offside",
     "timeout",
 )
 
 # The raw detect_trial_outcome() keys that end an attack-vs-defence trial
 # (ScenarioLoop.terminal_outcomes); timeout is the env's own.
-ATTACK_DEFENCE_TERMINAL_RAW_OUTCOMES: frozenset = frozenset({"goal", "saved", "dispossessed", "miss"})
+ATTACK_DEFENCE_TERMINAL_RAW_OUTCOMES: frozenset = frozenset({"goal", "saved", "dispossessed", "miss", "offside"})
 
 
 def classify_attack_defence_outcome(raw_outcome: str, final_match: Match, *, attacking_team: Team) -> str:
@@ -305,6 +320,10 @@ def classify_attack_defence_outcome(raw_outcome: str, final_match: Match, *, att
       above. Otherwise the attacking side put it out: "shot_off_target" when
       the ball is loose and over the goal line being attacked, "attacker_out"
       for anything else (dribbled out, kicked over a touchline).
+    - "offside": an attacker touched the ball while restricted (Law 11,
+      engine/offside.py); passed through. Raises ValueError if the call was
+      against a defending player (the defence winning the ball ends the
+      trial first, so it cannot happen in this vocabulary).
     - "timeout" is passed through (the env's own clock).
 
     "Last to possess" is Ball.last_touched_by_player_id, which only possession
@@ -319,6 +338,11 @@ def classify_attack_defence_outcome(raw_outcome: str, final_match: Match, *, att
     """
     if raw_outcome in ("goal", "timeout"):
         return raw_outcome
+    if raw_outcome == "offside":
+        call = final_match.offside_state.call
+        if call is None or call.team != attacking_team:
+            raise ValueError(f"raw outcome 'offside' without an attacking-team offside call ({call!r})")
+        return "offside"
     ball = final_match.ball
     if raw_outcome in ("saved", "dispossessed"):
         holder = final_match.player_by_id_or_none(ball.possessed_by)

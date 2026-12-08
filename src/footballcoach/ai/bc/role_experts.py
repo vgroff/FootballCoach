@@ -155,6 +155,7 @@ class RulesExpert:
         the player, draw from match.rng for a shot target, and log)."""
         saved_player, saved_ball = dict(vars(player)), dict(vars(match.ball))
         rng_state, log_cb = match.rng.getstate(), match.log_callback
+        offside_state = match.offside_state.copy()   # a decision must not touch offside bookkeeping either
         match.log_callback = None
         player.current_order = self.shadow
         try:
@@ -162,6 +163,7 @@ class RulesExpert:
             return player.current_order
         finally:
             match.rng.setstate(rng_state)
+            match.offside_state = offside_state
             match.log_callback = log_cb
             for obj, saved in ((player, saved_player), (match.ball, saved_ball)):
                 d = vars(obj)

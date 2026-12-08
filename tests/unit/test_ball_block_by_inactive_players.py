@@ -124,3 +124,15 @@ def test_only_the_first_listed_inactive_player_blocks():
     ball, previous = _shot()
     resolve_ball_block_by_inactive_players(ball, [far, near], previous, RESTITUTION)
     assert ball.position.x == pytest.approx(1.0 - far.radius_m)
+
+
+def test_returns_the_blocking_player_or_none():
+    """The blocking player is returned so Match can route the deflection as a
+    ball touch (offside, Match._on_ball_touched)."""
+    player = _player(player_id="blocker")
+    ball, previous = _shot()
+    assert resolve_ball_block_by_inactive_players(ball, [player], previous, RESTITUTION) is player
+    ball, previous = _shot()
+    assert resolve_ball_block_by_inactive_players(ball, [_player(inactive=False)], previous, RESTITUTION) is None
+    ball, previous = _shot(from_x=0.1)
+    assert resolve_ball_block_by_inactive_players(ball, [_player()], previous, RESTITUTION) is None
