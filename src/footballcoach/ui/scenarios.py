@@ -1955,7 +1955,7 @@ def _make_phase2_2v2_viewer_scenario():
     params = [
         ScenarioGroupedChoiceParam("checkpoint", "Checkpoint (network players)", grouped, default),
         ScenarioChoiceParam("attacker_a", "Attacker A (ball)", att_choices, "network"),
-        ScenarioChoiceParam("attacker_b", "Attacker B (runner)", att_choices, "hybrid"),
+        ScenarioChoiceParam("attacker_b", "Attacker B (runner)", att_choices + ("hybrid@kick",), "hybrid"),
         ScenarioChoiceParam("defender_ctrl", "Defender", ("network", "rules"), "network"),
         ScenarioChoiceParam("keeper_ctrl", "Goalkeeper", ("network", "rules"), "network"),
         ScenarioChoiceParam("tier_a", "Tier: attacker A", tier_choices, "championship"),
@@ -2061,13 +2061,23 @@ def _make_phase2_2v2_viewer_scenario():
             if c == "rules" or trainer is None:
                 shown.append(f"{pid}=rules")
                 continue
-            klass = (NeuralWithRulesPassesAI if pid == "attacker" else RulesUntilPossessionAI) if c == "hybrid" else NeuralPlayerAI
+            # hybrid B: rules until his first touch ("hybrid") or until a
+            # teammate kicks the ball ("hybrid@kick"), then the network.
+            extra = {}
+            if c in ("hybrid", "hybrid@kick") and pid != "attacker":
+                klass = RulesUntilPossessionAI
+                extra = {"switch_on": "teammate_kick" if c == "hybrid@kick" else "possession"}
+            elif c == "hybrid":
+                klass = NeuralWithRulesPassesAI
+            else:
+                klass = NeuralPlayerAI
             player.current_order = None
             player.ai = klass(
                 trainer._sample_action,
                 decision_interval_ticks=max(1, round(decision_interval_ms / 1000.0 * ui_tick_hz)),
                 max_episode_s=float(cfg.get("max_episode_s", 15.0)),
                 task_phase=ui_task_phase("1v2"),
+                **extra,
             )
             shown.append(f"{pid}={c}")
         # This match's own rules-attacker config and keeper dive (the knobs).
