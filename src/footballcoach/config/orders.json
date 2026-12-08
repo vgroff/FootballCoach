@@ -148,6 +148,12 @@
     "loose_chase_speed_mps": 2.0,
     "_comment_loose_chase_speed_mps": "The player who just kicked the ball only chases it again once it is slower than this (and he is the closest attacker).",
     "support": {
+      "mode": "timed",
+      "_comment_mode": "2026-12-08 (user: B was offside before the pass most of the time). 'timed' = hold just onside of the line until the ball is played, then the best-placed attacker breaks for it (the through ball is planned for a runner who breaks, PassOrder.receiver_breaks); 'early_run' = the first version: run in behind before the pass (run_trigger_*).",
+      "hold_sprint_if_off_by_m": 2.0,
+      "_comment_hold_sprint_if_off_by_m": "Timed mode: sprint to the hold point when more than this away from it (to keep up with a moving line), else jog.",
+      "running_forward_fraction": 0.6,
+      "_comment_running_forward_fraction": "A teammate moving forward slower than this fraction of his top speed counts as holding: a pass to him is planned as a break (PassOrder.receiver_breaks), else as an ongoing run.",
       "hold_behind_line_m": 1.0,
       "_comment_hold_behind_line_m": "Off the ball, before the run: hold this far onside of the offside line (jogging along it).",
       "run_trigger_possession_s": 0.4,

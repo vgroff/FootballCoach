@@ -103,3 +103,35 @@ def test_decisions_are_deterministic_and_draw_no_rng():
             assert p1.current_order.target_position == p2.current_order.target_position
         if p1.ai.last_decision != "shoot":
             assert m.rng.getstate() == state
+
+
+def test_timed_support_is_onside_when_the_pass_is_played_and_breaks_after():
+    # Timed mode (orders.json rules_attacker.support.mode): the runner holds
+    # the line, so a rules pass never leaves him restricted (offside at the
+    # touch), and right after the pass he goes for the ball (GetPossessionOrder)
+    # instead of waiting for it to come close.
+    from footballcoach.orders import GetPossessionOrder
+    from footballcoach.ui.scenarios import SCENARIOS
+    d = {x.key: x for x in SCENARIOS}["phase2_2v2_viewer"]
+    passes = broke = 0
+    for i in range(40):
+        m = d.build(attacker_a="rules", attacker_b="rules", defender_ctrl="rules", keeper_ctrl="rules", seed_index=i)
+        b = m.player_by_id("attacker_2")
+        a_ai = m.player_by_id("attacker").ai
+        a_ai = getattr(a_ai, "_inner", a_ai)
+        had_ball, passed_at = False, None
+        for t in range(300):
+            m.step()
+            ball = m.ball
+            if (passed_at is None and had_ball and ball.possessed_by is None
+                    and ball.last_touched_by_player_id == "attacker" and ball.velocity.length() > 4.0
+                    and a_ai.last_decision.startswith("pass")):  # a shot may leave him beyond the line
+                assert not m.offside_state.is_restricted("attacker_2")
+                passes += 1
+                passed_at = t
+            had_ball = ball.possessed_by == "attacker"
+            if passed_at is not None and t - passed_at <= 15 and isinstance(b.current_order, GetPossessionOrder):
+                broke += 1
+                break
+    assert passes >= 3
+    assert broke == passes

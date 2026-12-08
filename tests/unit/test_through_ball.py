@@ -140,3 +140,39 @@ def test_receiver_past_his_target_is_planned_along_his_velocity():
                  receiver_sprints_through=False)
     assert plan is not None
     assert 11.0 - 0.5 <= plan.aim_point.x <= 11.0 + 8.0 * 8.0 / (2 * 12.0) + 1e-6
+
+
+def test_break_plan_ball_and_runner_meet():
+    # A holding runner who breaks on the pass: at the plan's travel time the
+    # ball is at the meeting point, and the runner (flat acceleration from
+    # his current speed along the run) gets there at travel_time * lead_scale.
+    import math
+    from footballcoach.engine.through_ball import plan_through_ball_to_break, time_to_cover_s
+    bp = BallPhysicsParams.from_config()
+    pp = PassingParams.from_config()
+    passer, recv, vel = Vector3(20.0, -6.0, 0.0), Vector3(24.0, 6.0, 0.0), Vector3(0.5, 0.0, 0.0)
+    tb = ThroughBallParams(arrival_speed_mps=6.0, lead_scale=1.05)
+    a, top = 4.5, 8.5
+    plan = plan_through_ball_to_break(passer, recv, vel, [(1.0, 0.0), (math.cos(0.3), -math.sin(0.3))], tb,
+                                      receiver_accel_mps2=a, receiver_top_speed_mps=top, dt_s=DT, ball_params=bp,
+                                      min_speed_mps=pp.min_speed_mps, max_speed_mps=pp.max_speed_mps,
+                                      half_length_m=52.5, half_width_m=34.0)
+    assert plan is not None
+    d = (plan.aim_point - passer).with_z(0.0)
+    ball = Ball(position=Vector3(passer.x, passer.y, bp.ball_radius_m), velocity=d * (plan.launch_speed_mps / d.length()),
+                radius_m=bp.ball_radius_m, mass_kg=bp.ball_mass_kg)
+    for _ in range(round(plan.travel_time_s / DT)):
+        step_ball(ball, DT, bp)
+    assert ball.position.xy().distance_to(plan.aim_point.xy()) < 0.6
+    run = plan.aim_point - recv
+    u = run * (1.0 / run.length())
+    t_runner = time_to_cover_s(run.length(), vel.x * u.x + vel.y * u.y, a, top)
+    assert t_runner == pytest.approx(plan.travel_time_s * tb.lead_scale, abs=0.1)
+
+
+def test_time_to_cover_matches_constant_acceleration():
+    from footballcoach.engine.through_ball import time_to_cover_s
+    assert time_to_cover_s(8.0, 0.0, 4.0, 100.0) == pytest.approx(2.0)          # s = a t^2 / 2
+    assert time_to_cover_s(10.0, 5.0, 1.0, 5.0) == pytest.approx(2.0)           # already at top speed
+    t = time_to_cover_s(20.0, 0.0, 4.0, 8.0)                                     # 8 m to reach 8 m/s in 2 s, then 12 m at 8
+    assert t == pytest.approx(2.0 + 12.0 / 8.0)

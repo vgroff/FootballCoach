@@ -151,3 +151,96 @@ def plan_through_ball(
             if speed < 0.05:
                 break  # the ball has stopped
     return best
+
+
+def time_to_cover_s(distance_m: float, u0_mps: float, accel_mps2: float, top_speed_mps: float) -> float:
+    """Time for a runner starting at ``u0_mps`` (along his run) to cover
+    ``distance_m`` accelerating at a flat ``accel_mps2`` up to ``top_speed_mps``
+    (the engine's flat-acceleration ETA model, movement.effective_acceleration)."""
+    u0 = max(0.0, min(u0_mps, top_speed_mps))
+    if distance_m <= 0.0:
+        return 0.0
+    if accel_mps2 <= GEOM_ZERO_EPS or u0 >= top_speed_mps:
+        return distance_m / max(top_speed_mps, GEOM_ZERO_EPS)
+    s_acc = (top_speed_mps ** 2 - u0 ** 2) / (2.0 * accel_mps2)
+    if distance_m <= s_acc:
+        return (-u0 + (u0 * u0 + 2.0 * accel_mps2 * distance_m) ** 0.5) / accel_mps2
+    return (top_speed_mps - u0) / accel_mps2 + (distance_m - s_acc) / top_speed_mps
+
+
+def plan_through_ball_to_break(
+    passer_pos: Vector3,
+    receiver_pos: Vector3,
+    receiver_vel: Vector3,
+    run_dirs: "list[tuple[float, float]]",
+    tb: ThroughBallParams,
+    *,
+    receiver_accel_mps2: float,
+    receiver_top_speed_mps: float,
+    dt_s: float,
+    ball_params: BallPhysicsParams,
+    min_speed_mps: float,
+    max_speed_mps: float,
+    half_length_m: float = float("inf"),
+    half_width_m: float = float("inf"),
+    run_step_m: float = 0.5,
+) -> Optional[ThroughBallPlan]:
+    """A through ball for a runner who BREAKS when the pass is played (he was
+    holding the line): he accelerates from his current speed (its component
+    along the run) at ``receiver_accel_mps2`` up to ``receiver_top_speed_mps``
+    along one of ``run_dirs`` (unit (x, y) directions, e.g. straight in behind
+    and toward the goal). For every point M on those runs (inside the pitch
+    margin), the runner reaches M at T; the ball is played so it reaches M at
+    T / lead_scale (lead_scale > 1: the ball gets there first and he runs onto
+    it), within [min_lead_s, max_lead_s]. Keeps the point whose ball arrives
+    closest to ``arrival_speed_mps``. None when no point works."""
+    import bisect
+
+    lim_x = half_length_m - tb.pitch_margin_m
+    lim_y = half_width_m - tb.pitch_margin_m
+    n = int((max_speed_mps - min_speed_mps) / tb.speed_step_mps) + 1
+    speeds = [min_speed_mps + i * tb.speed_step_mps for i in range(n)]
+    profiles = [_roll_profile(round(v, 6), dt_s, tb.max_lead_s, ball_params) for v in speeds]
+    dists = [[d for d, _ in p] for p in profiles]
+    best: Optional[ThroughBallPlan] = None
+    best_key = None
+    max_run_m = receiver_top_speed_mps * tb.max_lead_s * max(tb.lead_scale, 1.0)
+    for ux, uy in run_dirs:
+        u0 = receiver_vel.x * ux + receiver_vel.y * uy
+        k = 1
+        while k * run_step_m <= max_run_m:
+            s = k * run_step_m
+            k += 1
+            mx, my = receiver_pos.x + ux * s, receiver_pos.y + uy * s
+            if abs(mx) > lim_x or abs(my) > lim_y:
+                break
+            t_ball = time_to_cover_s(s, u0, receiver_accel_mps2, receiver_top_speed_mps) / max(tb.lead_scale, GEOM_ZERO_EPS)
+            if t_ball < tb.min_lead_s:
+                continue
+            if t_ball > tb.max_lead_s:
+                break
+            need = ((mx - passer_pos.x) ** 2 + (my - passer_pos.y) ** 2) ** 0.5
+            tick = max(0, round(t_ball / dt_s) - 1)
+            # The launch speed whose ball has covered `need` by that tick (the
+            # slowest one that gets there: distance at a fixed tick grows with v).
+            lo, hi = 0, n - 1
+            if dists[hi][min(tick, len(dists[hi]) - 1)] < need:
+                continue
+            while lo < hi:
+                mid = (lo + hi) // 2
+                if dists[mid][min(tick, len(dists[mid]) - 1)] >= need:
+                    hi = mid
+                else:
+                    lo = mid + 1
+            prof = profiles[lo]
+            j = bisect.bisect_left(dists[lo], need)
+            if j >= len(prof):
+                continue
+            arrive = prof[j][1]
+            if arrive < 0.05:
+                continue  # it would stop short
+            key = (abs(arrive - tb.arrival_speed_mps), t_ball)
+            if best_key is None or key < best_key:
+                best_key = key
+                best = ThroughBallPlan(Vector3(mx, my, 0.0), speeds[lo], (j + 1) * dt_s, arrive)
+    return best

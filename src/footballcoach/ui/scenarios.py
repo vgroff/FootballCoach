@@ -1914,6 +1914,11 @@ def _make_phase2_2v2_viewer_scenario():
         ScenarioChoiceParam("defender_ctrl", "Defender", ("network", "rules"), "network"),
         ScenarioChoiceParam("keeper_ctrl", "Goalkeeper", ("network", "rules"), "network"),
         ScenarioChoiceParam("tiers", "Attribute tiers", tuple(_P2V2_TIER_PRESETS), "user2v2 (A patsy, B+def boosted)"),
+        ScenarioParam("b_onside_depth_min_m", "B start: onside depth min (m behind line)", 0.0, 15.0, 0.5, 2.0),
+        ScenarioParam("b_onside_depth_max_m", "B start: onside depth max (m behind line)", 0.0, 20.0, 0.5, 6.0),
+        ScenarioParam("b_onside_prob", "B start: chance onside (else slightly offside)", 0.0, 1.0, 0.05, 0.9),
+        ScenarioParam("b_width_min_m", "B start: width from defender min (m)", 0.0, 25.0, 0.5, 6.0),
+        ScenarioParam("b_width_max_m", "B start: width from defender max (m)", 0.0, 30.0, 0.5, 14.0),
         ScenarioBoolParam("random_trial", "Random trial (ignore the seed index)", False),
         ScenarioParam("seed_index", "Probe seed index (seed 60000+i)", 0.0, 399.0, 1.0, 0.0),
         ScenarioParam("decision_interval_ms", "Decision interval (ms)", 50.0, 2000.0, 50.0, decision_ms_default),
@@ -1940,6 +1945,11 @@ def _make_phase2_2v2_viewer_scenario():
         defender_ctrl: str = "network",
         keeper_ctrl: str = "network",
         tiers: str = "user2v2 (A patsy, B+def boosted)",
+        b_onside_depth_min_m: float = 2.0,
+        b_onside_depth_max_m: float = 6.0,
+        b_onside_prob: float = 0.9,
+        b_width_min_m: float = 6.0,
+        b_width_max_m: float = 14.0,
         random_trial: bool = False,
         seed_index: float = 0.0,
         decision_interval_ms: float = decision_ms_default,
@@ -1954,7 +1964,12 @@ def _make_phase2_2v2_viewer_scenario():
         preset = _P2V2_TIER_PRESETS.get(tiers)
         if preset is not None:
             kw["attribute_tiers"] = preset
-        kw.update(second_attacker_prob=1.0, no_keeper_prob=0.0)
+        kw.update(second_attacker_prob=1.0, no_keeper_prob=0.0,
+                  second_attacker_onside_prob=float(b_onside_prob),
+                  second_attacker_onside_depth_min_m=float(min(b_onside_depth_min_m, b_onside_depth_max_m)),
+                  second_attacker_onside_depth_max_m=float(max(b_onside_depth_min_m, b_onside_depth_max_m)),
+                  second_attacker_width_min_m=float(min(b_width_min_m, b_width_max_m)),
+                  second_attacker_width_max_m=float(max(b_width_min_m, b_width_max_m)))
         trial_seed = None if random_trial else _P2V2_PROBE_SEED0 + int(seed_index)
         match = build_1v2_scenario(rng_reduction, sim_dt_s=sim_dt_s, seed=trial_seed, **kw)
         choice = {"attacker": attacker_a, "attacker_2": attacker_b,

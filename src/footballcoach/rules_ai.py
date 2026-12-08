@@ -1050,7 +1050,8 @@ class RulesAttackerAI(_RulesBasedAI):
             for lead_s, arrival in ((l, a) for a in arrivals for l in cfg["max_lead_candidates_s"]):
                 tb = dataclasses.replace(self.through_ball, arrival_speed_mps=arrival,
                                          max_lead_s=min(float(lead_s), self.through_ball.max_lead_s))
-                order = PassOrder(target_position=mate.position, target_player_id=mate.player_id, through_ball=tb)
+                order = PassOrder(target_position=mate.position, target_player_id=mate.player_id, through_ball=tb,
+                                  receiver_breaks=self._will_break(mate, match))
                 plan = order._through_ball_plan(player, match)
                 if (plan is None or plan.arrival_speed_mps > float(cfg["max_arrival_speed_mps"])
                         or not self._pass_is_safe(player, plan, match)):
@@ -1117,10 +1118,36 @@ class RulesAttackerAI(_RulesBasedAI):
         x = self._line_x(player, match) - self._sign(player) * float(self.cfg["support"]["hold_behind_line_m"])
         self._move(player, Vector3(x, player.position.y, 0.0), sprint=True, arrival=0.0)
 
+    def _will_break(self, mate: Player, match: Match) -> bool:
+        """True when ``mate`` is not already running forward hard (a holding
+        runner): a pass to him is planned for a runner who breaks when it is
+        played (PassOrder.receiver_breaks)."""
+        from footballcoach.engine.movement import effective_top_speed
+        top = effective_top_speed(match.movement_params, mate.attributes.top_speed, mate.stamina, has_ball=False)
+        forward = self._sign(mate) * mate.velocity.x
+        return forward < float(self.cfg["support"]["running_forward_fraction"]) * top
+
     def _support(self, player: Player, carrier: Player, match: Match) -> None:
         sup = self.cfg["support"]
         sign = self._sign(player)
         beyond = self._beyond_line(player, match)
+        if sup.get("mode", "timed") == "timed":
+            # Hold just onside of the line (tracking it as it moves), in a lane
+            # away from the carrier; the run is made when the ball is played
+            # (decide()'s loose-ball branch), never before -- so he is onside
+            # at the pass.
+            self._running = False
+            sep = float(sup["lane_min_sep_from_carrier_m"])
+            y = player.position.y
+            if abs(y - carrier.position.y) < sep:
+                y = carrier.position.y + (sep if y >= carrier.position.y else -sep)
+            lim = float(sup["lane_max_abs_y_m"])
+            y = max(-lim, min(lim, y))
+            x = self._line_x(player, match) - sign * float(sup["hold_behind_line_m"])
+            far = abs(player.position.x - x) > float(sup["hold_sprint_if_off_by_m"])
+            self._move(player, Vector3(x, y, 0.0), sprint=far, arrival=0.0)
+            self.last_decision = "hold"
+            return
         if self._running and beyond > 0.0:
             self._running = False  # ran offside without a pass: drop back
         if not self._running and beyond <= -float(sup["restart_run_onside_margin_m"]):
@@ -1153,6 +1180,27 @@ class RulesAttackerAI(_RulesBasedAI):
             x = self._line_x(player, match) - sign * float(sup["hold_behind_line_m"])
             self._move(player, Vector3(x, y, 0.0), sprint=False, arrival=0.0)
             self.last_decision = "hold"
+
+    def _best_placed_receiver(self, player: Player, kicker: Player, match: Match) -> bool:
+        """Am I the unrestricted teammate (not the kicker) who can intercept
+        the loose ball soonest? ETA = straight-line sprint to the engine's
+        intercept point (Match._intercept_target, ball deceleration included)."""
+        from footballcoach.engine.movement import effective_top_speed
+        ball = match.ball
+        decel = match.interception_params.assumed_ball_decel_mps2
+
+        def eta(p: Player) -> float:
+            target = match._intercept_target(p, ball.position, ball.velocity, target_decel_mps2=decel)
+            top = effective_top_speed(match.movement_params, p.attributes.top_speed, p.stamina, has_ball=False)
+            return p.position.xy().distance_to(target.xy()) / max(top, GEOM_ZERO_EPS)
+
+        mates = [p for p in match.players if p.team == player.team and not p.is_goalkeeper
+                 and p.player_id != kicker.player_id and p.state == PlayerState.ACTIVE
+                 and not match.offside_state.is_restricted(p.player_id)]
+        if not mates:
+            return False
+        best = min(mates, key=lambda p: (eta(p), p.player_id))
+        return best.player_id == player.player_id
 
     def _track_possession(self, player: Player, carrier: Player | None, match: Match) -> None:
         """Team-possession clock for the run trigger; resets the run when the
@@ -1213,8 +1261,13 @@ class RulesAttackerAI(_RulesBasedAI):
                 player.current_order = StopOrder()
             return
         if last is not None and last.team == player.team:
-            # A teammate's pass in flight: keep the run, receive once it is close.
-            if ball.position.xy().distance_to(player.position.xy()) <= float(self.cfg["receive_radius_m"]):
+            # A teammate's kick in flight. Timed support: the best-placed
+            # (soonest-intercepting) unrestricted teammate breaks for it NOW --
+            # the run starts when the ball is played. Early-run mode: keep the
+            # run, receive once the ball is close.
+            timed = self.cfg["support"].get("mode", "timed") == "timed"
+            if (timed and self._best_placed_receiver(player, last, match)) or (
+                    ball.position.xy().distance_to(player.position.xy()) <= float(self.cfg["receive_radius_m"])):
                 player.current_order = GetPossessionOrder(sprint=True)
                 self.last_decision = "receive"
             elif player.current_order is None:
