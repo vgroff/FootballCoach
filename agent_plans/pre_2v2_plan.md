@@ -280,3 +280,9 @@ Not in this plan; kept in their own docs:
 - move_dir KL tail (~5% of states); distractor augmentation; network
   widening; state-dependent move kappa; seed pool; physics-encoder caching.
 - `OpponentPool` dead scaffolding: audit before any reuse.
+- Shrink the slowest tests (user, 2026-12-08): the PPG value-refit
+  integration tests (194 / 149 / 131 / 114 s), the pretrain_combined smoke
+  tests (178 / 156 / 153 / 127 s) and the neural-opponent GAE end-to-end
+  test (168 s) set the suite's ~6 min wall time regardless of worker count
+  (10 vs 16 workers: 5:51 vs 5:55). Smaller rollouts / fewer epochs there
+  could roughly halve it.
