@@ -176,3 +176,85 @@ def test_time_to_cover_matches_constant_acceleration():
     assert time_to_cover_s(10.0, 5.0, 1.0, 5.0) == pytest.approx(2.0)           # already at top speed
     t = time_to_cover_s(20.0, 0.0, 4.0, 8.0)                                     # 8 m to reach 8 m/s in 2 s, then 12 m at 8
     assert t == pytest.approx(2.0 + 12.0 / 8.0)
+
+
+def _reference():
+    """tests/unit/_through_ball_reference.py (the pre-vectorisation planners), by path."""
+    import importlib.util
+    from pathlib import Path
+    spec = importlib.util.spec_from_file_location("_through_ball_reference", Path(__file__).with_name("_through_ball_reference.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _rand_case(rng):
+    passer = Vector3(rng.uniform(-10, 40), rng.uniform(-25, 25), 0.0)
+    recv = Vector3(passer.x + rng.uniform(-8, 15), passer.y + rng.uniform(-18, 18), 0.0)
+    vel = Vector3(rng.uniform(-3, 9), rng.uniform(-4, 4), 0.0)
+    return passer, recv, vel
+
+
+def _variants():
+    out = []
+    for arr in (5.0, 6.5, 8.0, 10.0):
+        for lead in (0.9, 1.05, 1.2, 1.4):
+            for cap in (3.0, 1.5, 0.8):
+                out.append(ThroughBallParams(arrival_speed_mps=arr, lead_scale=lead, max_lead_s=cap))
+    return out
+
+
+def _same(p, q):
+    if p is None or q is None:
+        return p is None and q is None
+    return (p.aim_point.xy().distance_to(q.aim_point.xy()) < 1e-6 and abs(p.launch_speed_mps - q.launch_speed_mps) < 1e-9
+            and abs(p.travel_time_s - q.travel_time_s) < 1e-9 and abs(p.arrival_speed_mps - q.arrival_speed_mps) < 1e-9)
+
+
+def test_break_batch_matches_the_one_at_a_time_reference():
+    # The vectorised batch planner picks exactly the reference loop's plan
+    # for every variant (same candidates, selection and tie-break order).
+    import math
+    import random
+    ref_plan_through_ball_to_break = _reference().ref_plan_through_ball_to_break
+    from footballcoach.engine.through_ball import plan_through_ball_to_break_batch
+    bp, pp = BallPhysicsParams.from_config(), PassingParams.from_config()
+    rng = random.Random(7)
+    variants = _variants()
+    checked = found = 0
+    for _ in range(60):
+        passer, recv, vel = _rand_case(rng)
+        dirs = [(1.0, 0.0), (math.cos(0.4), math.sin(-0.4)), (math.cos(0.8), math.sin(0.8))]
+        kw = dict(receiver_accel_mps2=rng.uniform(3, 6), receiver_top_speed_mps=rng.uniform(7, 9.5), dt_s=DT,
+                  ball_params=bp, min_speed_mps=pp.min_speed_mps, max_speed_mps=pp.max_speed_mps,
+                  half_length_m=52.5, half_width_m=34.0)
+        batch = plan_through_ball_to_break_batch(passer, recv, vel, dirs, variants, **kw)
+        for tb, got in zip(variants, batch):
+            want = ref_plan_through_ball_to_break(passer, recv, vel, dirs, tb, **kw)
+            assert _same(got, want), (tb, got, want)
+            checked += 1
+            found += want is not None
+    assert found > checked // 4  # the cases are not all trivially empty
+
+
+def test_run_batch_matches_the_one_at_a_time_reference():
+    import random
+    ref_plan_through_ball = _reference().ref_plan_through_ball
+    from footballcoach.engine.through_ball import plan_through_ball_batch
+    bp, pp = BallPhysicsParams.from_config(), PassingParams.from_config()
+    rng = random.Random(11)
+    variants = _variants()
+    checked = found = 0
+    for case in range(40):
+        passer, recv, vel = _rand_case(rng)
+        target = None if case % 3 == 0 else Vector3(recv.x + rng.uniform(-5, 20), recv.y + rng.uniform(-6, 6), 0.0)
+        kw = dict(dt_s=DT, ball_params=bp, min_speed_mps=pp.min_speed_mps, max_speed_mps=pp.max_speed_mps,
+                  half_length_m=52.5, half_width_m=34.0, receiver_target=target,
+                  receiver_brake_mps2=rng.choice([None, 12.0]), receiver_sprints_through=rng.random() < 0.5)
+        batch = plan_through_ball_batch(passer, recv, vel, variants, **kw)
+        for tb, got in zip(variants, batch):
+            want = ref_plan_through_ball(passer, recv, vel, tb, **kw)
+            assert _same(got, want), (tb, got, want)
+            checked += 1
+            found += want is not None
+    assert found > checked // 4

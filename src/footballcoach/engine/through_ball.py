@@ -46,6 +46,10 @@ class ThroughBallParams:
     min_lead_s: float = 0.2          # shortest (a pass that arrives instantly is no through ball)
     pitch_margin_m: float = 2.0      # the meeting point stays this far inside the touch / goal lines
     speed_step_mps: float = 0.25     # launch-speed search resolution
+    # Breaking runner (plan_through_ball_to_break): extra run directions, in
+    # degrees from straight in behind (signed: + toward +y), besides straight,
+    # toward the goal centre and halfway between.
+    break_extra_angles_deg: tuple = ()
 
 
 @dataclass(frozen=True)
@@ -77,80 +81,16 @@ def plan_through_ball(
     receiver_pos: Vector3,
     receiver_vel: Vector3,
     tb: ThroughBallParams,
-    *,
-    dt_s: float,
-    ball_params: BallPhysicsParams,
-    min_speed_mps: float,
-    max_speed_mps: float,
-    half_length_m: float = float("inf"),
-    half_width_m: float = float("inf"),
-    receiver_target: Optional[Vector3] = None,
-    receiver_brake_mps2: Optional[float] = None,
-    receiver_sprints_through: bool = True,
+    **kw,
 ) -> Optional[ThroughBallPlan]:
     """Best plan, or None when no launch speed in [min, max] meets the run
-    within ``max_lead_s`` at a point inside the pitch (``pitch_margin_m``
-    inside the lines; the caller falls back to an ordinary led pass)."""
-    lim_x = half_length_m - tb.pitch_margin_m
-    lim_y = half_width_m - tb.pitch_margin_m
-    rx, ry = receiver_pos.x, receiver_pos.y
-    speed_r = (receiver_vel.x ** 2 + receiver_vel.y ** 2) ** 0.5
-    if receiver_target is not None:
-        dx, dy = receiver_target.x - rx, receiver_target.y - ry
-        run_len = (dx * dx + dy * dy) ** 0.5
-        ux, uy = (dx / run_len, dy / run_len) if run_len > GEOM_ZERO_EPS else (0.0, 0.0)
-        past_target = speed_r > GEOM_ZERO_EPS and receiver_vel.x * dx + receiver_vel.y * dy <= 0.0
-        if past_target:
-            # Already past his target (moving away from it): he is braking --
-            # along his velocity, from now on, whatever the order's arrival speed.
-            run_len = 0.0
-            ux, uy = receiver_vel.x / speed_r, receiver_vel.y / speed_r
-    else:
-        past_target = False
-        run_len = float("inf")
-        ux, uy = (receiver_vel.x / speed_r, receiver_vel.y / speed_r) if speed_r > GEOM_ZERO_EPS else (0.0, 0.0)
-    # Overrun: a runner who reaches his target at full speed (a MoveOrder with
-    # no arrival speed) only starts braking there, at receiver_brake_mps2 (the
-    # engine's flat braking rate), and stops v^2 / 2a further on. None = he
-    # stops dead at the target.
-    t_reach = run_len / speed_r if speed_r > GEOM_ZERO_EPS else 0.0
-    brake = None
-    if receiver_brake_mps2 and receiver_target is not None and (receiver_sprints_through or past_target):
-        brake = receiver_brake_mps2
-
-    def _along(t: float) -> float:
-        if t <= t_reach or run_len == float("inf"):
-            return speed_r * t
-        if brake is None:
-            return run_len
-        tb_ = min(t - t_reach, speed_r / brake)
-        return run_len + speed_r * tb_ - 0.5 * brake * tb_ * tb_
-
-    px, py = passer_pos.x, passer_pos.y
-    best: Optional[ThroughBallPlan] = None
-    n = int((max_speed_mps - min_speed_mps) / tb.speed_step_mps) + 1
-    for i in range(n):
-        v = min_speed_mps + i * tb.speed_step_mps
-        profile = _roll_profile(round(v, 6), dt_s, tb.max_lead_s, ball_params)
-        prev_gap = None
-        for k, (dist, speed) in enumerate(profile):
-            t = (k + 1) * dt_s
-            along = _along(t) * tb.lead_scale
-            mx, my = rx + ux * along, ry + uy * along
-            gap = dist - ((mx - px) ** 2 + (my - py) ** 2) ** 0.5
-            # Every sign change of (ball distance - distance to the runner's
-            # point at the same time) is a meeting: the ball catching the run
-            # (gap - -> +), or the runner catching a ball played ahead of him
-            # that has slowed down (gap + -> -: the classic through ball).
-            if (prev_gap is not None and (prev_gap < 0.0) != (gap < 0.0) and t >= tb.min_lead_s
-                    and abs(mx) <= lim_x and abs(my) <= lim_y):
-                cand = ThroughBallPlan(Vector3(mx, my, 0.0), v, t, speed)
-                if best is None or abs(speed - tb.arrival_speed_mps) < abs(best.arrival_speed_mps - tb.arrival_speed_mps):
-                    best = cand
-            prev_gap = gap
-            if speed < 0.05:
-                break  # the ball has stopped
-    return best
+    within max_lead_s at a point inside the pitch (pitch_margin_m
+    inside the lines; the caller falls back to an ordinary led pass). Every
+    sign change of (ball distance - distance to the runner's point at the same
+    time) is a meeting: the ball catching the run, or the runner catching a
+    ball played ahead of him that has slowed down; the one arriving closest to
+    arrival_speed_mps is kept. One variant of plan_through_ball_batch."""
+    return plan_through_ball_batch(passer_pos, receiver_pos, receiver_vel, [tb], **kw)[0]
 
 
 def time_to_cover_s(distance_m: float, u0_mps: float, accel_mps2: float, top_speed_mps: float) -> float:
@@ -174,6 +114,65 @@ def plan_through_ball_to_break(
     receiver_vel: Vector3,
     run_dirs: "list[tuple[float, float]]",
     tb: ThroughBallParams,
+    **kw,
+) -> Optional[ThroughBallPlan]:
+    """A through ball for a runner who BREAKS when the pass is played (he was
+    holding the line): he accelerates from his current speed (its component
+    along the run) at receiver_accel_mps2 up to receiver_top_speed_mps
+    along one of run_dirs (unit (x, y) directions). For every point M on
+    those runs (inside the pitch margin, every run_step_m), the runner
+    reaches M at T; the ball is played so it reaches M at T / lead_scale
+    (lead_scale > 1: the ball gets there first and he runs onto it), within
+    [min_lead_s, max_lead_s], at the slowest launch speed that gets there.
+    Keeps the point whose ball arrives closest to arrival_speed_mps
+    (ties: the earlier one). None when no point works. One variant of
+    plan_through_ball_to_break_batch."""
+    return plan_through_ball_to_break_batch(passer_pos, receiver_pos, receiver_vel, run_dirs, [tb], **kw)[0]
+
+
+# ---------------------------------------------------------------------------
+# Vectorised batch planners (2026-12-08). The rules attacker tries many
+# through-ball variants (arrival speed x lead x travel-time cap) per decision;
+# planning each separately repeated the same work and took up to ~0.2 s in
+# pure Python. These compute everything shared ONCE with numpy and pick, for
+# every variant, exactly the plan the one-at-a-time functions above pick
+# (same candidates, same selection and tie-break order; tested against them in
+# tests/unit/test_through_ball.py).
+# ---------------------------------------------------------------------------
+import numpy as _np
+
+
+@functools.lru_cache(maxsize=64)
+def _roll_tables(min_speed_mps: float, max_speed_mps: float, step_mps: float, dt_s: float, max_t_s: float,
+                 params: BallPhysicsParams):
+    """(speeds, D, S): launch speeds and, per speed (rows) and tick (columns),
+    the distance travelled and ball speed -- _roll_profile stacked."""
+    n = int((max_speed_mps - min_speed_mps) / step_mps) + 1
+    speeds = [min_speed_mps + i * step_mps for i in range(n)]
+    profs = [_roll_profile(round(v, 6), dt_s, max_t_s, params) for v in speeds]
+    d = _np.array([[x for x, _ in p] for p in profs], dtype=float)
+    s = _np.array([[y for _, y in p] for p in profs], dtype=float)
+    return _np.array(speeds, dtype=float), d, s
+
+
+def _n_ticks(cap_s: float, dt_s: float) -> int:
+    return int(cap_s / dt_s) + 1
+
+
+def _check_shared(variants: "list[ThroughBallParams]") -> ThroughBallParams:
+    tb0 = variants[0]
+    for tb in variants:
+        if (tb.min_lead_s, tb.pitch_margin_m, tb.speed_step_mps) != (tb0.min_lead_s, tb0.pitch_margin_m, tb0.speed_step_mps):
+            raise ValueError("batch variants must share min_lead_s, pitch_margin_m and speed_step_mps")
+    return tb0
+
+
+def plan_through_ball_to_break_batch(
+    passer_pos: Vector3,
+    receiver_pos: Vector3,
+    receiver_vel: Vector3,
+    run_dirs: "list[tuple[float, float]]",
+    variants: "list[ThroughBallParams]",
     *,
     receiver_accel_mps2: float,
     receiver_top_speed_mps: float,
@@ -184,63 +183,151 @@ def plan_through_ball_to_break(
     half_length_m: float = float("inf"),
     half_width_m: float = float("inf"),
     run_step_m: float = 0.5,
-) -> Optional[ThroughBallPlan]:
-    """A through ball for a runner who BREAKS when the pass is played (he was
-    holding the line): he accelerates from his current speed (its component
-    along the run) at ``receiver_accel_mps2`` up to ``receiver_top_speed_mps``
-    along one of ``run_dirs`` (unit (x, y) directions, e.g. straight in behind
-    and toward the goal). For every point M on those runs (inside the pitch
-    margin), the runner reaches M at T; the ball is played so it reaches M at
-    T / lead_scale (lead_scale > 1: the ball gets there first and he runs onto
-    it), within [min_lead_s, max_lead_s]. Keeps the point whose ball arrives
-    closest to ``arrival_speed_mps``. None when no point works."""
-    import bisect
+) -> "list[Optional[ThroughBallPlan]]":
+    """plan_through_ball_to_break for every variant at once (one result each)."""
+    if not variants:
+        return []
+    tb0 = _check_shared(variants)
+    lim_x = half_length_m - tb0.pitch_margin_m
+    lim_y = half_width_m - tb0.pitch_margin_m
+    max_cap = max(tb.max_lead_s for tb in variants)
+    speeds, D, S = _roll_tables(min_speed_mps, max_speed_mps, tb0.speed_step_mps, dt_s, max_cap, ball_params)
+    a, top = receiver_accel_mps2, receiver_top_speed_mps
+    out: "list[Optional[ThroughBallPlan]]" = [None] * len(variants)
+    for lead in sorted({tb.lead_scale for tb in variants}):
+        lead_eff = max(lead, GEOM_ZERO_EPS)
+        s_max = top * max_cap * max(lead, 1.0)
+        n_steps = int(s_max / run_step_m + GEOM_ZERO_EPS)
+        if n_steps < 1:
+            continue
+        s = run_step_m * _np.arange(1, n_steps + 1)
+        mxs, mys, ts = [], [], []
+        for ux, uy in run_dirs:
+            u0 = max(0.0, min(receiver_vel.x * ux + receiver_vel.y * uy, top))
+            mx = receiver_pos.x + ux * s
+            my = receiver_pos.y + uy * s
+            inb = _np.cumprod((_np.abs(mx) <= lim_x) & (_np.abs(my) <= lim_y)).astype(bool)  # stop at the first point outside
+            # time_to_cover_s, vectorised
+            if a <= GEOM_ZERO_EPS or u0 >= top:
+                tr = s / max(top, GEOM_ZERO_EPS)
+            else:
+                s_acc = (top * top - u0 * u0) / (2.0 * a)
+                tr = _np.where(s <= s_acc, (-u0 + _np.sqrt(u0 * u0 + 2.0 * a * s)) / a,
+                               (top - u0) / a + (s - s_acc) / top)
+            tr = _np.where(inb, tr, _np.inf)
+            mxs.append(mx); mys.append(my); ts.append(tr)
+        mx = _np.concatenate(mxs); my = _np.concatenate(mys)
+        t_ball = _np.concatenate(ts) / lead_eff
+        order = _np.arange(mx.size)
+        finite = _np.isfinite(t_ball) & (t_ball <= max_cap)
+        idx = _np.nonzero(finite)[0]
+        if idx.size == 0:
+            continue
+        need = _np.hypot(mx[idx] - passer_pos.x, my[idx] - passer_pos.y)
+        tick = _np.maximum(0, _np.round(t_ball[idx] / dt_s).astype(int) - 1)
+        tick = _np.minimum(tick, D.shape[1] - 1)
+        reach = D[:, tick] >= need[None, :]               # (speeds, points)
+        has = reach[-1, :]
+        lo = _np.argmax(reach, axis=0)                    # slowest speed that gets there by that tick
+        jrow = D[lo, :] >= need[:, None]                  # (points, ticks)
+        j = _np.argmax(jrow, axis=1)
+        jok = jrow[_np.arange(idx.size), j]
+        arrive = S[lo, j]
+        for vi, tb in enumerate(variants):
+            if tb.lead_scale != lead:
+                continue
+            nt = _n_ticks(tb.max_lead_s, dt_s)
+            ok = (has & jok & (j < nt) & (arrive >= 0.05)
+                  & (t_ball[idx] >= tb.min_lead_s) & (t_ball[idx] <= tb.max_lead_s))
+            if not ok.any():
+                continue
+            cand = _np.nonzero(ok)[0]
+            keys = (order[idx[cand]], t_ball[idx[cand]], _np.abs(arrive[cand] - tb.arrival_speed_mps))
+            k = cand[_np.lexsort(keys)[0]]
+            p = idx[k]
+            out[vi] = ThroughBallPlan(Vector3(float(mx[p]), float(my[p]), 0.0), float(speeds[lo[k]]),
+                                      float((j[k] + 1) * dt_s), float(arrive[k]))
+    return out
 
-    lim_x = half_length_m - tb.pitch_margin_m
-    lim_y = half_width_m - tb.pitch_margin_m
-    n = int((max_speed_mps - min_speed_mps) / tb.speed_step_mps) + 1
-    speeds = [min_speed_mps + i * tb.speed_step_mps for i in range(n)]
-    profiles = [_roll_profile(round(v, 6), dt_s, tb.max_lead_s, ball_params) for v in speeds]
-    dists = [[d for d, _ in p] for p in profiles]
-    best: Optional[ThroughBallPlan] = None
-    best_key = None
-    max_run_m = receiver_top_speed_mps * tb.max_lead_s * max(tb.lead_scale, 1.0)
-    for ux, uy in run_dirs:
-        u0 = receiver_vel.x * ux + receiver_vel.y * uy
-        k = 1
-        while k * run_step_m <= max_run_m:
-            s = k * run_step_m
-            k += 1
-            mx, my = receiver_pos.x + ux * s, receiver_pos.y + uy * s
-            if abs(mx) > lim_x or abs(my) > lim_y:
-                break
-            t_ball = time_to_cover_s(s, u0, receiver_accel_mps2, receiver_top_speed_mps) / max(tb.lead_scale, GEOM_ZERO_EPS)
-            if t_ball < tb.min_lead_s:
+
+def plan_through_ball_batch(
+    passer_pos: Vector3,
+    receiver_pos: Vector3,
+    receiver_vel: Vector3,
+    variants: "list[ThroughBallParams]",
+    *,
+    dt_s: float,
+    ball_params: BallPhysicsParams,
+    min_speed_mps: float,
+    max_speed_mps: float,
+    half_length_m: float = float("inf"),
+    half_width_m: float = float("inf"),
+    receiver_target: Optional[Vector3] = None,
+    receiver_brake_mps2: Optional[float] = None,
+    receiver_sprints_through: bool = True,
+) -> "list[Optional[ThroughBallPlan]]":
+    """plan_through_ball (a receiver already on his run) for every variant at once."""
+    if not variants:
+        return []
+    tb0 = _check_shared(variants)
+    lim_x = half_length_m - tb0.pitch_margin_m
+    lim_y = half_width_m - tb0.pitch_margin_m
+    max_cap = max(tb.max_lead_s for tb in variants)
+    speeds, D, S = _roll_tables(min_speed_mps, max_speed_mps, tb0.speed_step_mps, dt_s, max_cap, ball_params)
+    nt_all = D.shape[1]
+    rx, ry = receiver_pos.x, receiver_pos.y
+    speed_r = (receiver_vel.x ** 2 + receiver_vel.y ** 2) ** 0.5
+    if receiver_target is not None:
+        dx, dy = receiver_target.x - rx, receiver_target.y - ry
+        run_len = (dx * dx + dy * dy) ** 0.5
+        ux, uy = (dx / run_len, dy / run_len) if run_len > GEOM_ZERO_EPS else (0.0, 0.0)
+        past_target = speed_r > GEOM_ZERO_EPS and receiver_vel.x * dx + receiver_vel.y * dy <= 0.0
+        if past_target:
+            run_len = 0.0
+            ux, uy = receiver_vel.x / speed_r, receiver_vel.y / speed_r
+    else:
+        past_target = False
+        run_len = float("inf")
+        ux, uy = (receiver_vel.x / speed_r, receiver_vel.y / speed_r) if speed_r > GEOM_ZERO_EPS else (0.0, 0.0)
+    t_reach = run_len / speed_r if speed_r > GEOM_ZERO_EPS else 0.0
+    brake = receiver_brake_mps2 if (receiver_brake_mps2 and receiver_target is not None
+                                    and (receiver_sprints_through or past_target)) else None
+    t = (_np.arange(nt_all) + 1) * dt_s
+    if run_len == float("inf"):
+        along = speed_r * t
+    else:
+        before = t <= t_reach
+        if brake is None:
+            after = _np.full_like(t, run_len)
+        else:
+            tb_ = _np.minimum(t - t_reach, speed_r / brake)
+            after = run_len + speed_r * tb_ - 0.5 * brake * tb_ * tb_
+        along = _np.where(before, speed_r * t, after)
+    # Ticks after the ball has stopped never count (the scalar loop breaks
+    # right after the stopping tick).
+    stopped = S < 0.05
+    first_stop = _np.where(stopped.any(axis=1), _np.argmax(stopped, axis=1), nt_all)  # per speed
+    live = _np.arange(nt_all)[None, :] <= first_stop[:, None]
+    out: "list[Optional[ThroughBallPlan]]" = [None] * len(variants)
+    for lead in sorted({tb.lead_scale for tb in variants}):
+        al = along * lead
+        mx, my = rx + ux * al, ry + uy * al
+        need = _np.hypot(mx - passer_pos.x, my - passer_pos.y)
+        neg = (D - need[None, :]) < 0.0
+        cross = _np.zeros_like(neg)
+        cross[:, 1:] = neg[:, 1:] != neg[:, :-1]
+        inb = (_np.abs(mx) <= lim_x) & (_np.abs(my) <= lim_y)
+        for vi, tb in enumerate(variants):
+            if tb.lead_scale != lead:
                 continue
-            if t_ball > tb.max_lead_s:
-                break
-            need = ((mx - passer_pos.x) ** 2 + (my - passer_pos.y) ** 2) ** 0.5
-            tick = max(0, round(t_ball / dt_s) - 1)
-            # The launch speed whose ball has covered `need` by that tick (the
-            # slowest one that gets there: distance at a fixed tick grows with v).
-            lo, hi = 0, n - 1
-            if dists[hi][min(tick, len(dists[hi]) - 1)] < need:
+            nt = _n_ticks(tb.max_lead_s, dt_s)
+            ok = cross & live & (inb & (t >= tb.min_lead_s))[None, :]
+            ok[:, nt:] = False
+            if not ok.any():
                 continue
-            while lo < hi:
-                mid = (lo + hi) // 2
-                if dists[mid][min(tick, len(dists[mid]) - 1)] >= need:
-                    hi = mid
-                else:
-                    lo = mid + 1
-            prof = profiles[lo]
-            j = bisect.bisect_left(dists[lo], need)
-            if j >= len(prof):
-                continue
-            arrive = prof[j][1]
-            if arrive < 0.05:
-                continue  # it would stop short
-            key = (abs(arrive - tb.arrival_speed_mps), t_ball)
-            if best_key is None or key < best_key:
-                best_key = key
-                best = ThroughBallPlan(Vector3(mx, my, 0.0), speeds[lo], (j + 1) * dt_s, arrive)
-    return best
+            diff = _np.where(ok, _np.abs(S - tb.arrival_speed_mps), _np.inf)
+            flat = int(_np.argmin(diff))  # first minimum in (speed, tick) order, as the scalar loops
+            vi_s, k = divmod(flat, nt_all)
+            out[vi] = ThroughBallPlan(Vector3(float(mx[k]), float(my[k]), 0.0), float(speeds[vi_s]),
+                                      float(t[k]), float(S[vi_s, k]))
+    return out

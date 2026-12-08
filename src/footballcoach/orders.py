@@ -745,6 +745,67 @@ class KickOrder:
         return True
 
 
+def plan_through_balls(passer: "Player", receiver: "Player", match: "Match", variants: list,
+                       receiver_breaks: bool) -> list:
+    """Through-ball plans (engine/through_ball.py) from ``passer`` to
+    ``receiver`` for every ThroughBallParams in ``variants`` at once -- the
+    shared work is done once (PassOrder uses one variant; the rules attacker
+    tries many per decision). ``receiver_breaks``: he is holding and breaks
+    when the ball is played (run directions straight in behind, toward the goal
+    centre, halfway, plus each variant's break_extra_angles_deg), else he is on
+    his run (his MoveOrder, with the engine's braking overrun)."""
+    import math
+
+    from footballcoach.engine.movement import effective_acceleration, effective_top_speed
+    from footballcoach.engine.offside import attacking_direction_sign
+    from footballcoach.engine.through_ball import plan_through_ball_batch, plan_through_ball_to_break_batch
+    if not variants:
+        return []
+    mp, pp = match.movement_params, match.passing_params
+    common = dict(dt_s=match.dt_s, ball_params=match.ball_physics_params,
+                  min_speed_mps=pp.min_speed_mps, max_speed_mps=pp.max_speed_mps,
+                  half_length_m=match.pitch.half_length, half_width_m=match.pitch.half_width)
+    if receiver_breaks:
+        sign = attacking_direction_sign(receiver.team)
+        straight = (float(sign), 0.0)
+        gx, gy = sign * match.pitch.half_length - receiver.position.x, -receiver.position.y
+        gl = math.hypot(gx, gy)
+        to_goal = (gx / gl, gy / gl) if gl > GEOM_ZERO_EPS else straight
+        hx, hy = straight[0] + to_goal[0], straight[1] + to_goal[1]
+        hl = math.hypot(hx, hy)
+        base = [straight, to_goal] + ([(hx / hl, hy / hl)] if hl > GEOM_ZERO_EPS else [])
+        accel = effective_acceleration(mp, receiver.attributes.acceleration, receiver.stamina, receiver.is_goalkeeper)
+        top = effective_top_speed(mp, receiver.attributes.top_speed, receiver.stamina, has_ball=False)
+        out: list = [None] * len(variants)
+        groups: dict = {}
+        for i, tb in enumerate(variants):  # one batch per set of run directions
+            groups.setdefault(tuple(tb.break_extra_angles_deg), []).append(i)
+        for angles, idxs in groups.items():
+            dirs = base + [(sign * math.cos(math.radians(float(d))), math.sin(math.radians(float(d)))) for d in angles]
+            res = plan_through_ball_to_break_batch(
+                passer.position, receiver.position, receiver.velocity, dirs, [variants[i] for i in idxs],
+                receiver_accel_mps2=accel, receiver_top_speed_mps=top, **common)
+            for i, r in zip(idxs, res):
+                out[i] = r
+        return out
+    run = receiver.current_order if isinstance(receiver.current_order, MoveOrder) else None
+    brake = None
+    if run is not None:
+        # The engine's flat braking rate (movement.effective_acceleration x
+        # standstill boost): the overrun of a run that sprints through its
+        # target, and a receiver already past his target.
+        brake = effective_acceleration(
+            mp, receiver.attributes.acceleration, receiver.stamina, receiver.is_goalkeeper,
+        ) * mp.standstill_decel_multiplier
+    return plan_through_ball_batch(
+        passer.position, receiver.position, receiver.velocity, list(variants),
+        receiver_target=run.target_position if run is not None else None,
+        receiver_brake_mps2=brake,
+        receiver_sprints_through=run is not None and run.max_speed_on_arrival_mps is None,
+        **common,
+    )
+
+
 @dataclass
 class PassOrder:
     """A grounded pass to a target position. The engine auto-computes pace
@@ -778,63 +839,12 @@ class PassOrder:
     receiver_breaks: bool = False
 
     def _through_ball_plan(self, player: "Player", match: "Match"):
-        from footballcoach.engine.through_ball import plan_through_ball
         if self.through_ball is None or self.target_player_id is None:
             return None
         receiver = match.player_by_id_or_none(self.target_player_id)
         if receiver is None:
             return None
-        pp = match.passing_params
-        if self.receiver_breaks:
-            return self._break_plan(player, receiver, match)
-        run = receiver.current_order if isinstance(receiver.current_order, MoveOrder) else None
-        brake = None
-        if run is not None:
-            # The engine's flat braking rate (movement.effective_acceleration x
-            # standstill boost): used for the overrun of a run that sprints
-            # through its target, and for a receiver already past his target.
-            from footballcoach.engine.movement import effective_acceleration
-            mp = match.movement_params
-            brake = effective_acceleration(
-                mp, receiver.attributes.acceleration, receiver.stamina, receiver.is_goalkeeper,
-            ) * mp.standstill_decel_multiplier
-        return plan_through_ball(
-            player.position, receiver.position, receiver.velocity, self.through_ball,
-            dt_s=match.dt_s, ball_params=match.ball_physics_params,
-            min_speed_mps=pp.min_speed_mps, max_speed_mps=pp.max_speed_mps,
-            half_length_m=match.pitch.half_length, half_width_m=match.pitch.half_width,
-            receiver_target=run.target_position if run is not None else None,
-            receiver_brake_mps2=brake,
-            receiver_sprints_through=run is not None and run.max_speed_on_arrival_mps is None,
-        )
-
-    def _break_plan(self, player: "Player", receiver: "Player", match: "Match"):
-        import math
-
-        from footballcoach.engine.movement import effective_acceleration, effective_top_speed
-        from footballcoach.engine.offside import attacking_direction_sign
-        from footballcoach.engine.through_ball import plan_through_ball_to_break
-        mp, pp = match.movement_params, match.passing_params
-        sign = attacking_direction_sign(receiver.team)
-        # Run directions into space: straight in behind, toward the goal
-        # centre, and halfway between (the receiver picks the planned one).
-        straight = (float(sign), 0.0)
-        gx, gy = sign * match.pitch.half_length - receiver.position.x, -receiver.position.y
-        gl = math.hypot(gx, gy)
-        to_goal = (gx / gl, gy / gl) if gl > 1e-6 else straight
-        hx, hy = straight[0] + to_goal[0], straight[1] + to_goal[1]
-        hl = math.hypot(hx, hy)
-        dirs = [straight, to_goal] + ([(hx / hl, hy / hl)] if hl > 1e-6 else [])
-        return plan_through_ball_to_break(
-            player.position, receiver.position, receiver.velocity, dirs, self.through_ball,
-            receiver_accel_mps2=effective_acceleration(
-                mp, receiver.attributes.acceleration, receiver.stamina, receiver.is_goalkeeper),
-            receiver_top_speed_mps=effective_top_speed(
-                mp, receiver.attributes.top_speed, receiver.stamina, has_ball=False),
-            dt_s=match.dt_s, ball_params=match.ball_physics_params,
-            min_speed_mps=pp.min_speed_mps, max_speed_mps=pp.max_speed_mps,
-            half_length_m=match.pitch.half_length, half_width_m=match.pitch.half_width,
-        )
+        return plan_through_balls(player, receiver, match, [self.through_ball], self.receiver_breaks)[0]
 
     def execute(self, player: "Player", match: "Match", dt: float) -> bool:
         """Execute the pass this tick if the player has possession.  Always completes in one tick."""

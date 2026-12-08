@@ -34,6 +34,7 @@ from footballcoach.engine.movement import effective_acceleration, effective_top_
 from footballcoach.mathutils import Vector3
 from footballcoach.mathutils.tolerances import GEOM_ZERO_EPS
 from footballcoach.orders import (
+    plan_through_balls,
     GetPossessionOrder,
     MoveOrder,
     PassOrder,
@@ -1075,12 +1076,17 @@ class RulesAttackerAI(_RulesBasedAI):
             # earlier on the run); keep the safe one with the best chance.
             arrivals = [self.through_ball.arrival_speed_mps] + [
                 float(a) for a in cfg["extra_arrival_speeds_mps"] if float(a) != self.through_ball.arrival_speed_mps]
-            for lead_s, arrival in ((l, a) for a in arrivals for l in cfg["max_lead_candidates_s"]):
-                tb = dataclasses.replace(self.through_ball, arrival_speed_mps=arrival,
-                                         max_lead_s=min(float(lead_s), self.through_ball.max_lead_s))
+            leads = [self.through_ball.lead_scale] + [
+                float(x) for x in cfg["extra_lead_scales"] if float(x) != self.through_ball.lead_scale]
+            tbs = [dataclasses.replace(self.through_ball, arrival_speed_mps=arrival, lead_scale=lead,
+                                       max_lead_s=min(float(lead_s), self.through_ball.max_lead_s),
+                                       break_extra_angles_deg=tuple(cfg["break_extra_angles_deg"]))
+                   for arrival in arrivals for lead in leads for lead_s in cfg["max_lead_candidates_s"]]
+            breaks = self._will_break(mate, match)
+            plans = plan_through_balls(player, mate, match, tbs, breaks)  # all variants in one batch
+            for tb, plan in zip(tbs, plans):
                 order = PassOrder(target_position=mate.position, target_player_id=mate.player_id, through_ball=tb,
-                                  receiver_breaks=self._will_break(mate, match))
-                plan = order._through_ball_plan(player, match)
+                                  receiver_breaks=breaks)
                 if plan is None:
                     reasons["no reachable meeting point"] += 1
                     continue
