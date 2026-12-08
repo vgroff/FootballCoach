@@ -1907,9 +1907,19 @@ def _make_phase2_2v2_viewer_scenario():
     until his first touch, then the network; ai/eval/hybrid_players.py),
     defender and keeper: network / rules -- so the probe P5 arms can be
     watched. "Probe seed index" replays the probes' seed 60000 + index
-    (tick "Random trial" for a fresh one)."""
+    (tick "Random trial" for a fresh one).
+
+    Every other knob (tiers per player, start geometry, the rules attacker's
+    passing / support thresholds, the keeper dive) applies to THIS match only
+    -- the rules attackers in it get an overridden copy of orders.json
+    "rules_attacker", the match its own MovementParams; config files and
+    training are untouched. Defaults are the current config values."""
+    import copy
+    import dataclasses
     import logging
     from footballcoach.ai.eval.hybrid_players import NeuralWithRulesPassesAI, RulesUntilPossessionAI
+    from footballcoach.engine.through_ball import ThroughBallParams
+    from footballcoach.rules_ai import RulesAttackerAI, _rules_attacker_cfg
     log_ui = logging.getLogger("footballcoach.ui.scenarios")
     train_cfg = _phase1_training_cfg()
     decision_ms_default = train_cfg["decision_interval_s"] * 1000.0
@@ -1919,18 +1929,49 @@ def _make_phase2_2v2_viewer_scenario():
     if any(preferred in v for _g, vs in grouped for v in vs):
         default = preferred
     att_choices = ("network", "rules", "hybrid")
+    tier_choices = ("premier_league", "championship", "league_one", "league_two", "league_three",
+                    "generic", "boosted", "patsy")
+    ra = _rules_attacker_cfg()
+    mp0 = MovementParams.from_config()
+    # (name, label, min, max, step, default, where): where = rules key path or "move" for MovementParams.
+    knobs = [
+        ("ra_min_carry_s", "Rules A: min carry before a pass (s)", 0.0, 3.0, 0.1, ra["min_carry_s"], ("min_carry_s",)),
+        ("ra_pass_advantage_m", "Rules A: pass advantage needed (m)", 0.0, 20.0, 0.5, ra["pass_advantage_m"], ("pass_advantage_m",)),
+        ("ra_onside_margin_m", "Rules A: B must be onside by (m)", 0.0, 3.0, 0.1, ra["onside_margin_m"], ("onside_margin_m",)),
+        ("ra_min_goalward_mps", "Rules A: B min goalward speed (m/s)", -5.0, 8.0, 0.25, ra["through_ball_min_receiver_goalward_mps"], ("through_ball_min_receiver_goalward_mps",)),
+        ("ra_arrival_mps", "Through ball: arrival speed (m/s)", 1.0, 15.0, 0.5, ra["through_ball"]["arrival_speed_mps"], ("through_ball", "arrival_speed_mps")),
+        ("ra_lead", "Through ball: lead (>1 ahead of B)", 0.5, 2.0, 0.05, ra["through_ball"]["lead_scale"], ("through_ball", "lead_scale")),
+        ("ra_max_arrival_mps", "Through ball: max arrival speed (m/s)", 1.0, 20.0, 0.5, ra["max_arrival_speed_mps"], ("max_arrival_speed_mps",)),
+        ("ra_min_goal_line_m", "Through ball: meeting point min from goal line (m)", 0.0, 25.0, 0.5, ra["min_meeting_goal_line_m"], ("min_meeting_goal_line_m",)),
+        ("ra_after_receiver_s", "Safety: opponents must arrive after B by (s)", -0.5, 1.5, 0.05, ra["opponent_after_receiver_margin_s"], ("opponent_after_receiver_margin_s",)),
+        ("ra_keeper_reach_m", "Safety: keeper reach (m)", 0.0, 4.0, 0.1, ra["keeper_reach_m"], ("keeper_reach_m",)),
+        ("ra_hold_m", "B support: hold behind line (m)", 0.0, 10.0, 0.25, ra["support"]["hold_behind_line_m"], ("support", "hold_behind_line_m")),
+        ("ra_creep_start_s", "B support: creep starts after (s)", 0.0, 5.0, 0.1, ra["support"]["creep_start_s"], ("support", "creep_start_s")),
+        ("ra_creep_m", "B support: creep up to (m behind line)", 0.0, 10.0, 0.25, ra["support"]["creep_behind_line_m"], ("support", "creep_behind_line_m")),
+        ("gk_accel_mult", "Keeper dive: acceleration x", 1.0, 5.0, 0.1, mp0.goalkeeper_accel_multiplier, ("move", "goalkeeper_accel_multiplier")),
+        ("gk_speed_mult", "Keeper dive: top speed x", 1.0, 2.0, 0.05, mp0.goalkeeper_speed_multiplier, ("move", "goalkeeper_speed_multiplier")),
+        ("gk_dive_s", "Keeper dive: duration (s)", 0.1, 3.0, 0.1, mp0.goalkeeper_dive_duration_s, ("move", "goalkeeper_dive_duration_s")),
+    ]
     params = [
         ScenarioGroupedChoiceParam("checkpoint", "Checkpoint (network players)", grouped, default),
         ScenarioChoiceParam("attacker_a", "Attacker A (ball)", att_choices, "network"),
         ScenarioChoiceParam("attacker_b", "Attacker B (runner)", att_choices, "hybrid"),
         ScenarioChoiceParam("defender_ctrl", "Defender", ("network", "rules"), "network"),
         ScenarioChoiceParam("keeper_ctrl", "Goalkeeper", ("network", "rules"), "network"),
-        ScenarioChoiceParam("tiers", "Attribute tiers", tuple(_P2V2_TIER_PRESETS), "user2v2 (A patsy, B+def boosted)"),
+        ScenarioChoiceParam("tier_a", "Tier: attacker A", tier_choices, "championship"),
+        ScenarioChoiceParam("tier_b", "Tier: attacker B", tier_choices, "premier_league"),
+        ScenarioChoiceParam("tier_def", "Tier: defender", tier_choices, "premier_league"),
+        ScenarioChoiceParam("tier_gk", "Tier: goalkeeper", tier_choices, "patsy"),
+        ScenarioParam("a_start_min_m", "A start: distance from goal min (m)", 5.0, 60.0, 1.0, 18.0),
+        ScenarioParam("a_start_max_m", "A start: distance from goal max (m)", 5.0, 60.0, 1.0, 40.0),
+        ScenarioParam("def_frac_min", "Defender start: fraction A->goal min", 0.0, 1.0, 0.05, 0.3),
+        ScenarioParam("def_frac_max", "Defender start: fraction A->goal max", 0.0, 1.0, 0.05, 0.7),
         ScenarioParam("b_onside_depth_min_m", "B start: onside depth min (m behind line)", 0.0, 15.0, 0.5, 2.0),
         ScenarioParam("b_onside_depth_max_m", "B start: onside depth max (m behind line)", 0.0, 20.0, 0.5, 11.0),
         ScenarioParam("b_onside_prob", "B start: chance onside (else slightly offside)", 0.0, 1.0, 0.05, 1.0),
         ScenarioParam("b_width_min_m", "B start: width from defender min (m)", 0.0, 25.0, 0.5, 6.0),
         ScenarioParam("b_width_max_m", "B start: width from defender max (m)", 0.0, 30.0, 0.5, 14.0),
+        *[ScenarioParam(n, lab, lo, hi, st, float(dv)) for n, lab, lo, hi, st, dv, _w in knobs],
         ScenarioBoolParam("random_trial", "Random trial (ignore the seed index)", False),
         ScenarioParam("seed_index", "Probe seed index (seed 60000+i)", 0.0, 399.0, 1.0, 0.0),
         ScenarioParam("decision_interval_ms", "Decision interval (ms)", 50.0, 2000.0, 50.0, decision_ms_default),
@@ -1948,6 +1989,20 @@ def _make_phase2_2v2_viewer_scenario():
             trainer_cache[path] = trainer
         return trainer_cache[path]
 
+    def _rules_attackers(match: Match) -> list:
+        """Every RulesAttackerAI in the match (through scenario wrappers and the hybrids)."""
+        found = []
+        for p in match.players:
+            stack = [p.ai]
+            while stack:
+                ai = stack.pop()
+                if ai is None:
+                    continue
+                if isinstance(ai, RulesAttackerAI):
+                    found.append(ai)
+                stack.extend([getattr(ai, "_inner", None), getattr(ai, "_rules", None)])
+        return found
+
     def build(
         rng_reduction: float = 0.3,
         *,
@@ -1956,7 +2011,14 @@ def _make_phase2_2v2_viewer_scenario():
         attacker_b: str = "hybrid",
         defender_ctrl: str = "network",
         keeper_ctrl: str = "network",
-        tiers: str = "user2v2 (A patsy, B+def boosted)",
+        tier_a: str = "championship",
+        tier_b: str = "premier_league",
+        tier_def: str = "premier_league",
+        tier_gk: str = "patsy",
+        a_start_min_m: float = 18.0,
+        a_start_max_m: float = 40.0,
+        def_frac_min: float = 0.3,
+        def_frac_max: float = 0.7,
         b_onside_depth_min_m: float = 2.0,
         b_onside_depth_max_m: float = 11.0,
         b_onside_prob: float = 1.0,
@@ -1967,16 +2029,18 @@ def _make_phase2_2v2_viewer_scenario():
         decision_interval_ms: float = decision_ms_default,
         sim_dt_s: float = 1.0 / 30.0,
         seed: int | None = None,
-        **_ignored,
+        **knob_values,
     ) -> Match:
         from footballcoach.ai.config import load_ai_config
         from footballcoach.ai.curriculum.envs import ui_task_phase
         cfg = load_ai_config().get("curriculum", {}).get("phase2", {})
         kw = dict(cfg.get("scenario_kwargs") or {})
-        preset = _P2V2_TIER_PRESETS.get(tiers)
-        if preset is not None:
-            kw["attribute_tiers"] = preset
+        kw["attribute_tiers"] = {"attacker": [tier_a], "attacker_2": [tier_b], "defender": [tier_def], "keeper": [tier_gk]}
         kw.update(second_attacker_prob=1.0, no_keeper_prob=0.0,
+                  attacker_start_min_m=float(min(a_start_min_m, a_start_max_m)),
+                  attacker_start_max_m=float(max(a_start_min_m, a_start_max_m)),
+                  defender_fraction_min=float(min(def_frac_min, def_frac_max)),
+                  defender_fraction_max=float(max(def_frac_min, def_frac_max)),
                   second_attacker_onside_prob=float(b_onside_prob),
                   second_attacker_onside_depth_min_m=float(min(b_onside_depth_min_m, b_onside_depth_max_m)),
                   second_attacker_onside_depth_max_m=float(max(b_onside_depth_min_m, b_onside_depth_max_m)),
@@ -2006,10 +2070,29 @@ def _make_phase2_2v2_viewer_scenario():
                 task_phase=ui_task_phase("1v2"),
             )
             shown.append(f"{pid}={c}")
+        # This match's own rules-attacker config and keeper dive (the knobs).
+        rcfg = copy.deepcopy(ra)
+        move = {}
+        for n, _lab, _lo, _hi, _st, dv, where in knobs:
+            v = float(knob_values.get(n, dv))
+            if where[0] == "move":
+                move[where[1]] = v
+                continue
+            d = rcfg
+            for k in where[:-1]:
+                d = d[k]
+            d[where[-1]] = v
+        tbc = rcfg["through_ball"]
+        tb = ThroughBallParams(arrival_speed_mps=float(tbc["arrival_speed_mps"]), lead_scale=float(tbc["lead_scale"]),
+                               max_lead_s=float(tbc["max_lead_s"]), pitch_margin_m=float(tbc["pitch_margin_m"]))
+        for r in _rules_attackers(match):
+            r.cfg = rcfg
+            r.through_ball = tb
+        match.movement_params = dataclasses.replace(match.movement_params, **move)
         match._ai_fully_wired = True
         match.scenario_seed = trial_seed  # the seed actually used (ScenarioLoop logs it)
         log_ui.info(f"2v2 viewer: seed={trial_seed if trial_seed is not None else 'random'}  "
-                    f"tiers={tiers}  {'  '.join(shown)}")
+                    f"tiers A={tier_a} B={tier_b} def={tier_def} gk={tier_gk}  {'  '.join(shown)}")
         return match
 
     build.trainer_cache = trainer_cache
