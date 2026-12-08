@@ -1733,6 +1733,36 @@ def _find_latest_phase1_checkpoint_dir() -> str:
 _phase1_build, _phase1_on_tick = _make_phase1_scenario_pair(_find_latest_phase1_checkpoint_dir())
 
 
+def _phase2_checkpoint_picker():
+    """(checkpoint paths, label function, grouped labels, default label) for the
+    phase-2 UI scenarios: every checkpoint in checkpoints/phase2_run*/ (numeric
+    run order) then checkpoints/longterm/; default = the latest phase-2 one."""
+    import glob as _glob
+    import re as _re
+    run_dirs = sorted(
+        _glob.glob("checkpoints/phase2_run*/"),
+        key=lambda d: int(m.group(1)) if (m := _re.search(r"phase2_run(\d+)", d)) else -1,
+    )
+    checkpoints: list[str] = []
+    for d in run_dirs:
+        checkpoints.extend(_discover_checkpoints(d.rstrip("/")))
+    n_phase2 = len(checkpoints)
+    checkpoints.extend(_discover_checkpoints("checkpoints/longterm"))
+
+    def _label(path: str) -> str:
+        parts = Path(path).parts
+        return f"{parts[-2]}/{parts[-1]}" if len(parts) >= 2 else parts[-1]
+
+    labels = tuple(_label(c) for c in checkpoints) if checkpoints else ("(none)",)
+    default = labels[n_phase2 - 1] if n_phase2 > 0 else labels[-1]
+    groups: dict[str, list[str]] = {}
+    for lab in labels:
+        groups.setdefault(lab.partition("/")[0], []).append(lab)
+    grouped = tuple((g, tuple(v)) for g, v in groups.items())
+
+    return checkpoints, _label, grouped, default
+
+
 def _make_phase2_attacker_scenario():
     """Build function + params for the Phase 2 UI scenario: the 1v2 trial
     (build_1v2_scenario, exactly as phase-2 training plays it) with ALL three
@@ -1764,26 +1794,7 @@ def _make_phase2_attacker_scenario():
         except Exception:
             return {}
 
-    run_dirs = sorted(
-        _glob.glob("checkpoints/phase2_run*/"),
-        key=lambda d: int(m.group(1)) if (m := _re.search(r"phase2_run(\d+)", d)) else -1,
-    )
-    checkpoints: list[str] = []
-    for d in run_dirs:
-        checkpoints.extend(_discover_checkpoints(d.rstrip("/")))
-    n_phase2 = len(checkpoints)
-    checkpoints.extend(_discover_checkpoints("checkpoints/longterm"))
-
-    def _label(path: str) -> str:
-        parts = Path(path).parts
-        return f"{parts[-2]}/{parts[-1]}" if len(parts) >= 2 else parts[-1]
-
-    labels = tuple(_label(c) for c in checkpoints) if checkpoints else ("(none)",)
-    default = labels[n_phase2 - 1] if n_phase2 > 0 else labels[-1]
-    groups: dict[str, list[str]] = {}
-    for lab in labels:
-        groups.setdefault(lab.partition("/")[0], []).append(lab)
-    grouped = tuple((g, tuple(v)) for g, v in groups.items())
+    checkpoints, _label, grouped, default = _phase2_checkpoint_picker()
 
     params = [
         ScenarioGroupedChoiceParam("checkpoint", "Checkpoint (all neural roles)", grouped, default),
@@ -1861,6 +1872,120 @@ def _make_phase2_attacker_scenario():
 
 
 _phase2_attacker_build, _phase2_attacker_params = _make_phase2_attacker_scenario()
+
+
+# Attribute-tier presets for the 2v2 probe viewer (agent_plans/phase2_2v2_plan.md
+# probes P4/P5). "training" = curriculum.phase2.scenario_kwargs as configured.
+_P2V2_TIER_PRESETS = {
+    "training": None,
+    "user2v2 (A patsy, B+def boosted)": {"attacker": ["patsy"], "attacker_2": ["boosted"],
+                                         "defender": ["boosted"], "keeper": ["patsy"]},
+    "user2v2 + premier_league def": {"attacker": ["patsy"], "attacker_2": ["boosted"],
+                                     "defender": ["premier_league"], "keeper": ["patsy"]},
+}
+_P2V2_PROBE_SEED0 = 60000  # the probes' seeds are 60000 + index
+
+
+def _make_phase2_2v2_viewer_scenario():
+    """Build function + params for "Phase 2: 2v2 probe viewer": the phase-2
+    training trial with the second attacker always present
+    (build_1v2_scenario second_attacker_prob 1.0), each player's controller
+    chosen separately -- A and B: network / rules / hybrid (A hybrid = the
+    network but the rules attacker's through balls; B hybrid = rules runs
+    until his first touch, then the network; ai/eval/hybrid_players.py),
+    defender and keeper: network / rules -- so the probe P5 arms can be
+    watched. "Probe seed index" replays the probes' seed 60000 + index
+    (tick "Random trial" for a fresh one)."""
+    import logging
+    from footballcoach.ai.eval.hybrid_players import NeuralWithRulesPassesAI, RulesUntilPossessionAI
+    log_ui = logging.getLogger("footballcoach.ui.scenarios")
+    train_cfg = _phase1_training_cfg()
+    decision_ms_default = train_cfg["decision_interval_s"] * 1000.0
+    ui_tick_hz = 30.0
+    checkpoints, _label, grouped, default = _phase2_checkpoint_picker()
+    preferred = "phase2_run82/checkpoint301.pt"
+    if any(preferred in v for _g, vs in grouped for v in vs):
+        default = preferred
+    att_choices = ("network", "rules", "hybrid")
+    params = [
+        ScenarioGroupedChoiceParam("checkpoint", "Checkpoint (network players)", grouped, default),
+        ScenarioChoiceParam("attacker_a", "Attacker A (ball)", att_choices, "network"),
+        ScenarioChoiceParam("attacker_b", "Attacker B (runner)", att_choices, "hybrid"),
+        ScenarioChoiceParam("defender_ctrl", "Defender", ("network", "rules"), "network"),
+        ScenarioChoiceParam("keeper_ctrl", "Goalkeeper", ("network", "rules"), "network"),
+        ScenarioChoiceParam("tiers", "Attribute tiers", tuple(_P2V2_TIER_PRESETS), "user2v2 (A patsy, B+def boosted)"),
+        ScenarioBoolParam("random_trial", "Random trial (ignore the seed index)", False),
+        ScenarioParam("seed_index", "Probe seed index (seed 60000+i)", 0.0, 399.0, 1.0, 0.0),
+        ScenarioParam("decision_interval_ms", "Decision interval (ms)", 50.0, 2000.0, 50.0, decision_ms_default),
+    ]
+    trainer_cache: dict[str, object] = {}
+
+    def _trainer_for(label: str):
+        path = next((c for c in checkpoints if _label(c) == label), None)
+        if path is None:
+            return None
+        if path not in trainer_cache:
+            trainer, err = _load_trainer(path)
+            if err:
+                log_ui.warning(f"2v2 viewer: {err} -- using the rules AIs")
+            trainer_cache[path] = trainer
+        return trainer_cache[path]
+
+    def build(
+        rng_reduction: float = 0.3,
+        *,
+        checkpoint: str = default,
+        attacker_a: str = "network",
+        attacker_b: str = "hybrid",
+        defender_ctrl: str = "network",
+        keeper_ctrl: str = "network",
+        tiers: str = "user2v2 (A patsy, B+def boosted)",
+        random_trial: bool = False,
+        seed_index: float = 0.0,
+        decision_interval_ms: float = decision_ms_default,
+        sim_dt_s: float = 1.0 / 30.0,
+        seed: int | None = None,
+        **_ignored,
+    ) -> Match:
+        from footballcoach.ai.config import load_ai_config
+        from footballcoach.ai.curriculum.envs import ui_task_phase
+        cfg = load_ai_config().get("curriculum", {}).get("phase2", {})
+        kw = dict(cfg.get("scenario_kwargs") or {})
+        preset = _P2V2_TIER_PRESETS.get(tiers)
+        if preset is not None:
+            kw["attribute_tiers"] = preset
+        kw.update(second_attacker_prob=1.0, no_keeper_prob=0.0)
+        trial_seed = None if random_trial else _P2V2_PROBE_SEED0 + int(seed_index)
+        match = build_1v2_scenario(rng_reduction, sim_dt_s=sim_dt_s, seed=trial_seed, **kw)
+        choice = {"attacker": attacker_a, "attacker_2": attacker_b,
+                  "defender": defender_ctrl, "keeper": keeper_ctrl}
+        trainer = None if all(c == "rules" for c in choice.values()) else _trainer_for(checkpoint)
+        shown = []
+        for pid, c in choice.items():
+            player = match.player_by_id_or_none(pid)
+            if player is None:
+                continue
+            if c == "rules" or trainer is None:
+                shown.append(f"{pid}=rules")
+                continue
+            klass = (NeuralWithRulesPassesAI if pid == "attacker" else RulesUntilPossessionAI) if c == "hybrid" else NeuralPlayerAI
+            player.current_order = None
+            player.ai = klass(
+                trainer._sample_action,
+                decision_interval_ticks=max(1, round(decision_interval_ms / 1000.0 * ui_tick_hz)),
+                max_episode_s=float(cfg.get("max_episode_s", 15.0)),
+                task_phase=ui_task_phase("1v2"),
+            )
+            shown.append(f"{pid}={c}")
+        match._ai_fully_wired = True
+        log_ui.info(f"2v2 viewer: seed={trial_seed if trial_seed is not None else 'random'}  "
+                    f"tiers={tiers}  {'  '.join(shown)}")
+        return match
+
+    return build, params
+
+
+_phase2_2v2_viewer_build, _phase2_2v2_viewer_params = _make_phase2_2v2_viewer_scenario()
 
 
 def build_1v1_scenario(
@@ -2549,6 +2674,20 @@ SCENARIOS: list[ScenarioDefinition] = [
         build=_phase2_attacker_build,
         params=_phase2_attacker_params,
         box_possession_terminal=False,  # as 1v2: ends on goal / out / dispossession
+        win_outcome="goal",
+    ),
+    ScenarioDefinition(
+        key="phase2_2v2_viewer",
+        label="Phase 2: 2v2 probe viewer (A / B network, rules or hybrid)",
+        description=(
+            "The phase-2 2v2 trial (second attacker always present) as the probes play it. "
+            "Per player: network / rules / hybrid. Hybrid A = the network, but the rules "
+            "attacker's through balls; hybrid B = rules runs until his first touch, then the "
+            "network. Probe seed index replays probe seed 60000+i (P5 used 0-399)."
+        ),
+        build=_phase2_2v2_viewer_build,
+        params=_phase2_2v2_viewer_params,
+        box_possession_terminal=False,
         win_outcome="goal",
     ),
     ScenarioDefinition(

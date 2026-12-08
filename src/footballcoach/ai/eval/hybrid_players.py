@@ -1,0 +1,72 @@
+"""Hybrid neural / rules players for probes and the UI (agent_plans/phase2_2v2_plan.md
+probe P5): what would the network's own play gain from a rules behaviour?
+
+- ``NeuralWithRulesPassesAI``: the network plays, but whenever it has the ball
+  and the rules attacker (rules_ai.RulesAttackerAI) decides to pass, that
+  PassOrder (a through ball) is played instead.
+- ``RulesUntilPossessionAI``: the rules attacker drives the player off the
+  ball (support runs, staying onside, receiving) until his first touch; from
+  then on the network does.
+
+Both are NeuralPlayerAI subclasses (the network keeps deciding at its own
+cadence, so env / UI bookkeeping is unchanged); they only change what is
+APPLIED in commit(). The engine executes a player's current_order right
+after his commit(), so an order set there takes effect the same tick.
+"""
+from __future__ import annotations
+
+import logging
+
+from footballcoach.rules_ai import NeuralPlayerAI, RulesAttackerAI
+
+log = logging.getLogger(__name__)
+
+
+class NeuralWithRulesPassesAI(NeuralPlayerAI):
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self._rules = RulesAttackerAI()
+        self.passes = 0
+
+    def commit(self, player, match, trial_tick: int) -> None:
+        from footballcoach.orders import PassOrder
+
+        super().commit(player, match, trial_tick)
+        if match.ball.possessed_by == player.player_id and not player.kicked_this_tick:
+            saved = player.current_order
+            self._rules.act(player, match, trial_tick)
+            if isinstance(player.current_order, PassOrder) and player.current_order is not saved:
+                self.passes += 1
+                log.info(f"{player.player_id}: rules through ball to {player.current_order.target_player_id} "
+                         f"at t={match.time_s:.2f}s")
+            else:
+                player.current_order = saved
+
+
+class RulesUntilPossessionAI(NeuralPlayerAI):
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        from footballcoach.ui.scenarios import _IdleFallbackAI
+        self._rules = _IdleFallbackAI(RulesAttackerAI())  # never idle, as the training builder wraps it
+        self.switched = False
+        self._handover = False
+
+    def commit(self, player, match, trial_tick: int) -> None:
+        if not self.switched and match.ball.possessed_by == player.player_id:
+            self.switched = True
+            self._handover = True
+            self._ticks_since_decision = self.decision_interval_ticks  # the network decides next tick
+            log.info(f"{player.player_id}: got the ball at t={match.time_s:.2f}s -> network")
+        if self.switched:
+            if self._handover:
+                if self._pending_result is None and self._precomputed_result is None:
+                    self._rules.act(player, match, trial_tick)  # keep moving until its first decision
+                    self._ticks_since_decision = self.decision_interval_ticks
+                    return
+                self._handover = False
+                player.current_order = None
+            super().commit(player, match, trial_tick)
+            return
+        self._pending_result = None  # drop the network's decision before his first touch
+        self._precomputed_result = None
+        self._rules.act(player, match, trial_tick)
