@@ -1,5 +1,7 @@
 # Phase 2 add-on: a second attacker to pass to (+ offside)
 
+> **2026-12-08:** offside is now planned in `pre_2v2_plan.md` section 1 (judged at every teammate touch, not only passes; restricted-player state; obs features). That plan comes first; this one follows it.
+
 Status: **idea / plan, not started** (user's proposal, 2026-11-20 ~19:20),
 to do once the neural keeper is learning.
 

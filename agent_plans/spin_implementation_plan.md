@@ -1,5 +1,7 @@
 # Spin Implementation Plan — Neural AI Kick Spin
 
+> **2026-12-08:** the head design in section 2.1 (axis + magnitude) is superseded by two signed coefficients (topspin, sidespin); see `pre_2v2_plan.md` section 3. The rest of this plan still applies.
+
 > **Status as of 2026-10-12: core freeze (§0) implemented and unchanged;
 > the real redesign (§2-5, §7.2-7.4) is still entirely open.** Verified
 > directly against current code (no commits touched this plan's scope

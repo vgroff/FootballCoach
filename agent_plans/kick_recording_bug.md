@@ -1,5 +1,7 @@
 # `PassOrder`/`ShootOrder` skip `_finish_kick` — kick bookkeeping silently missing
 
+> **2026-12-08: RESOLVED** in commit 5e10be8 ("Shots and passes do the same kick bookkeeping as every other kick"). Kept as a record.
+
 > **Documentation must stay in sync with code.** Any significant change, and
 > any change that conflicts with existing documentation, must be followed by
 > additions or edits to the relevant documentation (this file, other
