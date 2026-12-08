@@ -59,8 +59,9 @@ def orientation_pair(obs: dict) -> tuple[dict, dict]:
 def mirror_anchor_y(anchor: dict) -> dict:
     """y-mirror a head-output snapshot (``_ppg_snapshot_anchor`` layout).
 
-    Direction vectors negate y; kick_spin is a pseudovector (-wx, wy, -wz); logits, kick_power and
-    the slot-indexed categorical logits are flip-invariant.
+    Direction vectors negate y; kick_spin follows schema.kick_spin_flip_y_cols (legacy pseudovector
+    (-wx, wy, -wz); live coefficients negate sidespin only); logits, kick_power and the slot-indexed
+    categorical logits are flip-invariant.
     """
     out = dict(anchor)
     for key in ("move_direction", "kick_direction"):
@@ -69,8 +70,10 @@ def mirror_anchor_y(anchor: dict) -> dict:
             v[:, 1] = -v[:, 1]
             out[key] = v
     if "kick_spin" in out:
+        from footballcoach.ai.action.schema import kick_spin_flip_y_cols
         v = out["kick_spin"].clone()
-        v[:, [0, 2]] = -v[:, [0, 2]]
+        cols = kick_spin_flip_y_cols(v.shape[-1])
+        v[:, cols] = -v[:, cols]
         out["kick_spin"] = v
     return out
 

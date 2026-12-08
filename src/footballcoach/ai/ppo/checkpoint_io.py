@@ -78,6 +78,39 @@ def pad_player_feature_columns(state_dict: dict, module: torch.nn.Module, label:
     return padded
 
 
+def migrate_kick_spin_head(state_dict: dict, module: torch.nn.Module, label: str) -> bool:
+    """In place: load a checkpoint saved with the frozen legacy 3-vector
+    kick_spin head into a network built with the LIVE two-coefficient head
+    (ppo.kick_spin_live, agent_plans/pre_2v2_plan.md section 5): the spin
+    head's weight and bias become ZEROS of the live shape (mean spin 0 = the
+    spin-free behaviour the legacy head always had, since it was never
+    applied) and kick_spin_log_std takes the live network's own initial value
+    (ppo.kick_spin_live_log_std_init). Every other head is untouched, so the
+    network computes exactly what it did except for spin sampling noise around
+    zero. Without this the tolerant loader would skip the mismatched params
+    and keep the fresh init -- which is also zero for the weights, but this
+    makes the migration explicit, logged and independent of how the fresh
+    head happens to be initialised. Returns whether anything was migrated (the
+    optimizer's Adam moments for those params no longer fit). A live
+    checkpoint loaded into a frozen-layout network is left to the tolerant
+    loader (skipped with a warning; the frozen head is never used)."""
+    own = module.state_dict()
+    w_key, b_key, s_key = "kick_spin.weight", "kick_spin.bias", "kick_spin_log_std"
+    if w_key not in own or w_key not in state_dict:
+        return False
+    from footballcoach.ai.action.schema import KICK_SPIN_LEGACY_DIM, KICK_SPIN_LIVE_DIM
+    if own[w_key].shape[0] != KICK_SPIN_LIVE_DIM or state_dict[w_key].shape[0] != KICK_SPIN_LEGACY_DIM:
+        return False
+    state_dict[w_key] = torch.zeros_like(own[w_key])
+    if b_key in own:
+        state_dict[b_key] = torch.zeros_like(own[b_key])
+    if s_key in own:
+        state_dict[s_key] = own[s_key].detach().clone()
+    log.info(f"{label}: legacy 3-vector kick_spin head -> live 2-coefficient head (zero mean, "
+             f"log_std {own[s_key].detach().cpu().tolist() if s_key in own else 'n/a'})")
+    return True
+
+
 def _migrate_direction_log_std_to_kappa(state_dict: dict) -> dict:
     """Backward-compat shim for the move_dir_log_std/kick_dir_log_std ->
     move_dir_log_kappa/kick_dir_log_kappa/kick_dir_z_log_std rename (see
@@ -264,6 +297,9 @@ class CheckpointIOMixin:
         _execution_sd = _migrate_direction_log_std_to_kappa(ckpt["execution_net"])
         _padded_player = pad_player_feature_columns(_execution_sd, self.execution_net, "execution_net") or _padded_player
         _padded_value_side = pad_value_side_columns(_execution_sd, self.execution_net, "execution_net")
+        # A spin-head migration also changes param shapes the optimizer's Adam
+        # moments were saved for, so it shares the padded-inputs skip below.
+        _padded_player = migrate_kick_spin_head(_execution_sd, self.execution_net, "execution_net") or _padded_player
         _load_state_dict_tolerant(self.execution_net, _execution_sd, "execution_net")
         if self.value_net is not None:
             if "value_net" in ckpt:
@@ -274,6 +310,7 @@ class CheckpointIOMixin:
                 # (these params are never actually used by the critic).
                 _value_sd = _migrate_direction_log_std_to_kappa(ckpt["value_net"])
                 _padded_player = pad_player_feature_columns(_value_sd, self.value_net, "value_net") or _padded_player
+                _padded_player = migrate_kick_spin_head(_value_sd, self.value_net, "value_net") or _padded_player
                 _value_padded = pad_value_side_columns(_value_sd, self.value_net, "value_net") or _padded_player
                 _padded_value_side = _padded_value_side or _value_padded
                 _load_state_dict_tolerant(self.value_net, _value_sd, "value_net")

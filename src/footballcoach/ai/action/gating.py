@@ -61,7 +61,11 @@ class GatingResult:
     kick_this_tick: bool = False
     kick_direction: Optional["np.ndarray"] = None   # 3D unit vector, (3,)
     kick_power_fraction: float = 0.0
-    kick_spin: Optional["np.ndarray"] = None         # (3,)
+    kick_spin: Optional["np.ndarray"] = None         # (3,) legacy raw / (2,) live raw -- never applied
+    # Live spin head only (ppo.kick_spin_live): world-frame (topspin, sidespin)
+    # coefficients in [-1, 1], turned into a spin vector by apply_nn_action.py.
+    # None = no spin (the frozen head, or anything built without a live head).
+    kick_spin_coeffs: Optional["np.ndarray"] = None  # (2,)
     tackle_attempt: bool = False
 
 
@@ -137,5 +141,6 @@ def select_action(
         kick_direction=execution_physical.get("kick_direction"),
         kick_power_fraction=execution_physical.get("kick_power_fraction", 0.0),
         kick_spin=execution_physical.get("kick_spin"),
+        kick_spin_coeffs=execution_physical.get("kick_spin_coeffs"),
         tackle_attempt=execution_physical.get("tackle_attempt", False),
     )

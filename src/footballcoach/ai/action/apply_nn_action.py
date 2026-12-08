@@ -51,6 +51,25 @@ def _kick_direction_vector(kick_dir) -> Vector3:
     return Vector3(float(kick_dir[0]), float(kick_dir[1]), float(kick_dir[2]) if len(kick_dir) > 2 else 0.0)
 
 
+def _kick_spin_vector(coeffs, direction_3d: Vector3, player: Player, match: Match) -> Vector3:
+    """The kick's spin vector (rad/s). ``coeffs`` = GatingResult.kick_spin_coeffs:
+    None (frozen spin head) = no spin, exactly the pre-2026-12-08 behaviour.
+    Live: world-frame (topspin, sidespin) in [-1, 1] -> square-to-disc -> the
+    kicker's own max spin in the kick direction's spin basis, all in the
+    engine (kicking.spin_from_coefficients, single source with the engine's
+    max_spin_rad_s cap; the kick then pays kicking.spin_cost_factors). An
+    armed kick keeps the direction it was armed with, so the spin built from
+    that same direction stays consistent when it fires."""
+    if coeffs is None:
+        return Vector3.zero()
+    if not np.all(np.isfinite(coeffs)):
+        raise ValueError(f"kick decided with non-finite kick_spin_coeffs={coeffs!r}")
+    from footballcoach.engine.kicking import spin_from_coefficients
+    return spin_from_coefficients(
+        match.kicking_params, direction_3d, float(coeffs[0]), float(coeffs[1]), player.attributes.kick_precision,
+    )
+
+
 def apply_action_to_player(
     gating: GatingResult,
     player: Player,
@@ -117,15 +136,14 @@ def apply_action_to_player(
                 f"kick decided with non-positive/NaN kick_power_fraction={gating.kick_power_fraction!r} "
                 f"(check ppo.kick_power_floor and whatever built this GatingResult)"
             )
-        # Spin is disabled for the neural network for now -- see
-        # agent_plans/spin_implementation_plan.md for the plan to re-enable it.
+        spin = _kick_spin_vector(gating.kick_spin_coeffs, direction_3d, player, match)
         if player.can_kick(match):
-            player.kick_with_direction(match, direction_3d, power_fraction, Vector3.zero())
+            player.kick_with_direction(match, direction_3d, power_fraction, spin)
         else:
             player.kick_armed = True
             player.kick_armed_direction = direction_3d
             player.kick_armed_power_fraction = power_fraction
-            player.kick_armed_spin = Vector3.zero()
+            player.kick_armed_spin = spin
 
     # --- Tackle: arm intent; _check_armed_tackles resolves on contact ---
     # Target slot is not used — the engine finds the ball carrier directly.

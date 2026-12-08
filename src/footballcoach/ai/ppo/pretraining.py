@@ -360,7 +360,7 @@ class PretrainingMixin:
                 intermediate saves, matching prior behaviour.
         """
         from footballcoach.ai.ppo.bc import (
-            bc_loss_from_tensor, compute_bc_loss_floor, compute_bc_loss_floor_components,
+            bc_edge_penalty, bc_loss_from_tensor, compute_bc_loss_floor, compute_bc_loss_floor_components,
             direction_magnitude_reg,
         )
         from footballcoach.ai.bc.dataset import DemonstrationDataset
@@ -1003,7 +1003,7 @@ class PretrainingMixin:
                     return_breakdown=True,
                 )
                 dir_mag_reg = direction_magnitude_reg(e_heads, self._bc_dir_mag_reg_coef)
-                total_loss = bc_loss + dir_mag_reg
+                total_loss = bc_loss + dir_mag_reg + bc_edge_penalty(self, e_heads, bc_labels)
                 if _use_joint_val and ret_batch is not None:
                     # Single value head: execution_net only (decision_net.value
                     # is frozen — see __init__ note). Folded into total_loss,
@@ -1474,7 +1474,8 @@ class PretrainingMixin:
                         exec_label_smoothing=self._bc_exec_label_smoothing,
                         return_breakdown=True,
                     )
-                    loss_r = loss_r + direction_magnitude_reg(e_r, self._bc_dir_mag_reg_coef)
+                    loss_r = (loss_r + direction_magnitude_reg(e_r, self._bc_dir_mag_reg_coef)
+                              + bc_edge_penalty(self, e_r, bc_labels))
                     repair_opt.zero_grad()
                     loss_r.backward()
                     if self._bc_max_grad_norm is not None:

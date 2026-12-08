@@ -98,6 +98,7 @@ from dataclasses import fields
 
 import torch
 
+from footballcoach.ai.action.schema import kick_spin_flip_y_cols, kick_spin_is_live
 from footballcoach.ai.obs.schema import BallFeatures, PlayerFeatures
 from footballcoach.ai.ppo.bc import (
     _I_DIR_X as _BC_DIR_X_COL,
@@ -287,6 +288,21 @@ def augment_batch(
                     v2[:, 0] *= -1.0
                 if flip_y:
                     v2[:, 1] *= -1.0
+                flipped_actions[k] = v2
+            elif key == "kick_spin_raw" and v.ndim == 2 and kick_spin_is_live(v):
+                # Live spin coefficients (topspin, sidespin): EVERY horizontal
+                # reflection keeps topspin and negates sidespin (engine/kicking.py
+                # spin_basis), so flip_x and flip_y each negate index 1 -- NOT the
+                # _DIR_ACTION_KEYS rule (which would negate index 0 under flip_x).
+                # The frozen legacy 3-vector still passes through unchanged below
+                # (harmless only because it is masked out of every loss, see
+                # agent_plans/spin_implementation_plan.md section 0.4 step 5).
+                v2 = v.clone()
+                cols = kick_spin_flip_y_cols(v.shape[1])
+                if flip_x:
+                    v2[:, cols] *= -1.0
+                if flip_y:
+                    v2[:, cols] *= -1.0
                 flipped_actions[k] = v2
             else:
                 flipped_actions[k] = v  # unchanged (Bernoulli, scalar, etc.)

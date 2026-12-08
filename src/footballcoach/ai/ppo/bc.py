@@ -824,7 +824,13 @@ def phase1_labels_from_teacher(env, teacher_trainer, player_id: str = None) -> B
     # currently frozen (see agent_plans/spin_implementation_plan.md section 0)
     # and no call site in the codebase mirrors it, so this stays consistent
     # rather than introducing a new, unvalidated transform.
-    kick_spin = e_heads.kick_spin.squeeze(0).cpu().numpy().astype(np.float32)
+    #
+    # A LIVE spin head (2 coefficients) has no place in the 3-column world-
+    # frame spin label and is excluded from BC anyway (see bc_loss_from_tensor):
+    # its label is zero spin.
+    from footballcoach.ai.action.schema import kick_spin_is_live
+    kick_spin = (np.zeros(3, dtype=np.float32) if kick_spin_is_live(e_heads.kick_spin)
+                 else e_heads.kick_spin.squeeze(0).cpu().numpy().astype(np.float32))
 
     return BCLabel(
         shoot=float(torch.sigmoid(d_heads.shoot_logit)),
@@ -1056,6 +1062,87 @@ def direction_magnitude_reg(exec_heads, coef: float) -> torch.Tensor:
     move_mag_sq = (exec_heads.move_direction_unnormalized.norm(dim=-1) - 1.0) ** 2
     kick_mag_sq = (exec_heads.kick_direction_unnormalized.norm(dim=-1) - 1.0) ** 2
     return coef * (move_mag_sq.mean() + kick_mag_sq.mean())
+
+
+def bounded_head_edge_penalty(
+    exec_heads,
+    coef: float,
+    low: float = 0.01,
+    high: float = 0.99,
+    row_weights: Optional[torch.Tensor] = None,
+    return_stats: bool = False,
+):
+    """One-sided edge penalty on the bounded scalar heads' raw MEANS
+    (agent_plans/bounded_action_heads_plan.md section 3): kick_power and, when
+    the spin head is live, both spin coefficients. Each is a squashed Gaussian
+    whose squashed value is sigmoid(raw) (power: floor + (1 - floor) *
+    sigmoid; spin: 2 * sigmoid - 1), so the band [low, high] of that sigmoid is
+    raw in [logit(low), logit(high)] (+-4.6 at 0.01 / 0.99), and
+
+        penalty = coef * weighted-mean over rows of
+                  sum over components (relu(raw - logit(high))^2 + relu(logit(low) - raw)^2)
+
+    Exactly zero (value and gradient) inside the band, so behaviour there is
+    untouched; outside it a gentle pull back that grows with the distance. It
+    stops the raw mean running off towards +-infinity when the best action
+    sits at the edge (full power), where the gradient otherwise never stops
+    pushing. No pull towards the middle (user, 2026-11-26).
+
+    ``row_weights`` (N,): the rows where the heads are live -- kick rows / the
+    teacher's kick probability (callers pass them); None = every row. Like
+    ``direction_magnitude_reg`` this is about the network's own output, so it
+    is added in every training path (PPO, the distill refit, BC), but only on
+    live rows, so non-kick rows (whose means nothing else constrains) do not
+    drag the trunk. ``coef <= 0`` returns an inert zero (no stats needed then
+    unless ``return_stats``).
+
+    ``return_stats``: also return ``{"power_out", "spin_out"}``, the (no-grad,
+    0-dim tensor -- no device sync here) weighted fraction of live rows with
+    a component outside the band (spin_out NaN while the spin head is
+    frozen), for the training log.
+    """
+    from footballcoach.ai.action.schema import kick_spin_is_live
+    device = exec_heads.kick_power.device
+    zero = torch.zeros((), device=device)
+    if coef <= 0.0 and not return_stats:
+        return zero
+    lo = math.log(low / (1.0 - low))
+    hi = math.log(high / (1.0 - high))
+    comps = [exec_heads.kick_power.reshape(exec_heads.kick_power.shape[0], -1)]
+    spin_live = kick_spin_is_live(exec_heads.kick_spin)
+    if spin_live:
+        comps.append(exec_heads.kick_spin)
+    raw = torch.cat(comps, dim=-1)                                     # (N, 1 or 3)
+    per_comp = torch.relu(raw - hi) ** 2 + torch.relu(lo - raw) ** 2
+    per_row = per_comp.sum(dim=-1)
+    if row_weights is None:
+        w = torch.ones_like(per_row)
+    else:
+        w = row_weights.reshape(-1).to(per_row.dtype)
+    den = w.sum().clamp(min=1e-12)
+    pen = coef * (per_row * w).sum() / den if coef > 0.0 else zero
+    if not return_stats:
+        return pen
+    with torch.no_grad():
+        out = (raw < lo) | (raw > hi)
+        power_out = (out[:, 0].to(w.dtype) * w).sum() / den
+        spin_out = ((out[:, 1:].any(dim=-1).to(w.dtype) * w).sum() / den if spin_live
+                    else torch.full((), float("nan"), device=device))
+    return pen, {"power_out": power_out, "spin_out": spin_out}
+
+
+def bc_edge_penalty(trainer, exec_heads, labels: torch.Tensor) -> torch.Tensor:
+    """``bounded_head_edge_penalty`` for a BC training path: the trainer's
+    configured coef / band (ppo.bounded_head_edge_penalty_*, read in
+    PPOTrainer.__init__; absent = off), on the rows whose label kicks
+    (kick_this_tick > 0.5 -- where the kick heads are trained)."""
+    return bounded_head_edge_penalty(
+        exec_heads,
+        float(getattr(trainer, "bounded_head_edge_penalty_coef", 0.0)),
+        float(getattr(trainer, "bounded_head_edge_low", 0.01)),
+        float(getattr(trainer, "bounded_head_edge_high", 0.99)),
+        row_weights=(labels[:, _I_KICK_THIS_TICK] > 0.5).float(),
+    )
 
 
 def bc_loss_from_tensor(
@@ -1328,11 +1415,19 @@ def bc_loss_from_tensor(
             kick_power_loss_per = torch.where(kicked_mask, power_err, torch.zeros_like(power_err))
             loss += exec_weight * kick_power_loss_per
 
-            target_spin = labels[:, _I_KICK_SPIN_X:_I_KICK_SPIN_Z + 1] / _SPIN_NN_NORM_RAD_S
-            pred_spin = exec_heads.kick_spin / _SPIN_NN_NORM_RAD_S
-            spin_mse = ((pred_spin - target_spin) ** 2).sum(dim=-1)
-            kick_spin_loss_per = torch.where(kicked_mask, spin_mse, torch.zeros_like(spin_mse))
-            loss += exec_weight * kick_spin_loss_per
+            # The LIVE spin head (2 coefficients, ppo.kick_spin_live) is left out
+            # of BC entirely: every label has zero spin (the rules AI never
+            # spins), so a spin BC term would only teach "never spin"
+            # (agent_plans/pre_2v2_plan.md section 3.2). kick_spin_loss_per stays
+            # zero. The frozen legacy 3-vector keeps its old MSE (its head is
+            # frozen, so this only ever reached the trunk -- unchanged).
+            from footballcoach.ai.action.schema import kick_spin_is_live
+            if not kick_spin_is_live(exec_heads.kick_spin):
+                target_spin = labels[:, _I_KICK_SPIN_X:_I_KICK_SPIN_Z + 1] / _SPIN_NN_NORM_RAD_S
+                pred_spin = exec_heads.kick_spin / _SPIN_NN_NORM_RAD_S
+                spin_mse = ((pred_spin - target_spin) ** 2).sum(dim=-1)
+                kick_spin_loss_per = torch.where(kicked_mask, spin_mse, torch.zeros_like(spin_mse))
+                loss += exec_weight * kick_spin_loss_per
 
     # --- Decision: move_region_center MSE (normalised to [-1, 1]) ---
     # Weighted by region_loss_weight (default 1.0, separate from direction).
