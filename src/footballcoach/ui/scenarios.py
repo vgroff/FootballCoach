@@ -1195,11 +1195,15 @@ def _assign_1v2_rules_ais(match: Match, attacker: Player, support: list, defende
     # Wrapped: its decide() deliberately abandons current_order without
     # setting a fresh one once the attacker loses the ball (e.g. after
     # shooting) -- see _IdleFallbackAI's own docstring.
-    attacker.ai = _IdleFallbackAI(BallCarrierAttackerAI(power_fraction=0.9))
-    for sup in support:
-        # Interim (until the rules attacker): keep his run, receive the ball
-        # if it comes his way, then the usual carrier logic.
-        sup.ai = _IdleFallbackAI(BallReceiverThenShootAI())
+    if support:
+        # 2v2 (and more): ONE rules attacker for every attacker, on or off the
+        # ball (rules_ai.RulesAttackerAI). The 1v2 case keeps the original
+        # carrier AI below, so 1v2 rules baselines / labels are unchanged.
+        attacker.ai = _IdleFallbackAI(RulesAttackerAI())
+        for sup in support:
+            sup.ai = _IdleFallbackAI(RulesAttackerAI())
+    else:
+        attacker.ai = _IdleFallbackAI(BallCarrierAttackerAI(power_fraction=0.9))
     # Phase1RulesAI.decide() unconditionally sets a fresh order every call
     # (see its own docstring) -- no idle-fallback gap to wrap.
     defender.ai = Phase1RulesAI()

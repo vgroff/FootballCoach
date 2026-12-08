@@ -110,14 +110,36 @@ def _reconcile_receiver(expert: "RulesExpert", player, match) -> None:
     expert.state["kick_count"] = kicks
 
 
+# Below this the neural player is not making a run (a walk / standing).
+_NOT_RUNNING_SPEED_MPS = 1.0
+
+
+def _reconcile_rules_attacker(expert: "RulesExpert", player, match) -> None:
+    """RulesAttackerAI (phase 2's 2v2 attackers, agent_plans/phase2_2v2_plan.md
+    section 3): its on/off-ball choice, carry and possession timers follow the
+    REAL possession at each decision, so they track the neural player by
+    themselves. What follows its own actions is the embedded carrier plan
+    (ended as in _reconcile_attacker when the neural player kicked and the ball
+    has gone) and the run-in-behind flag (dropped when the neural player is not
+    running: he decides afresh whether to hold or run)."""
+    kicks = player.kick_count
+    if kicks > expert.state.get("kick_count", kicks) and match.ball.possessed_by != player.player_id:
+        expert.shadow = None
+        expert.core._carrier_ai._prev_dist_to_target = None
+    if expert.core._running and player.speed_mps < _NOT_RUNNING_SPEED_MPS:
+        expert.core._running = False
+    expert.state["kick_count"] = kicks
+
+
 def _reconcilers() -> dict:
     from footballcoach.rules_ai import (
-        BallCarrierAttackerAI, BallReceiverThenShootAI, Phase1RulesAI, StagedGoalkeeperAI,
+        BallCarrierAttackerAI, BallReceiverThenShootAI, Phase1RulesAI, RulesAttackerAI, StagedGoalkeeperAI,
     )
     return {
         StagedGoalkeeperAI: _reconcile_keeper,
         BallCarrierAttackerAI: _reconcile_attacker,
         BallReceiverThenShootAI: _reconcile_receiver,
+        RulesAttackerAI: _reconcile_rules_attacker,
         Phase1RulesAI: None,          # decides afresh every call; nothing to reconcile
     }
 
