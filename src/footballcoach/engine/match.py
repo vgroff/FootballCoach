@@ -21,6 +21,7 @@ from footballcoach.engine.collision import CollisionParams, resolve_all_overlaps
 from footballcoach.engine.goalkeeping import GoalkeepingParams
 from footballcoach.engine.kicking import KickingParams, PassingParams
 from footballcoach.engine.movement import MovementParams, SpeedMode, angle_diff, regen_stamina, step_player_towards
+from footballcoach.engine.offside import TOUCH_DEFLECTION, TOUCH_POSSESSION, OffsideState
 from footballcoach.engine.possession import BallPickupParams, ControlTimeParams, can_pick_up_ball, control_time_s, compute_difficulty
 from footballcoach.engine.scoring import Scoreboard, check_goal
 from footballcoach.engine.tackling import TacklingParams
@@ -110,6 +111,9 @@ class Match(MatchTacklesMixin, MatchGetPossessionMixin):
     ball: Ball
     rng_reduction: float = 0.3
     dt_s: float = 1.0 / 30.0
+    # Offside (engine/offside.py, Law 11) is judged on every ball touch routed
+    # through _on_ball_touched. False = no restriction is ever set and no call
+    # is ever made (offside_state stays empty).
     offside_enabled: bool = True
     scoreboard: Scoreboard = field(default_factory=Scoreboard)
     rng: random.Random = field(default_factory=random.Random)
@@ -163,6 +167,11 @@ class Match(MatchTacklesMixin, MatchGetPossessionMixin):
     match_logger: MatchLogger | None = field(default=None, repr=False)
 
     _players_by_id: dict[str, Player] = field(default_factory=dict, init=False, repr=False, compare=False)
+
+    # Offside bookkeeping: restricted players + the first call (engine/offside.py).
+    # Anything that snapshots / restores match state around a counterfactual
+    # must include it (see ai/ppo/bc.py _counterfactual_execution).
+    offside_state: OffsideState = field(default_factory=OffsideState, init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         # reversed(): with a duplicate id the first player in the list wins.
@@ -289,9 +298,11 @@ class Match(MatchTacklesMixin, MatchGetPossessionMixin):
         pre_flight_position = self.ball.position
         if self.ball.possessed_by is None:
             step_ball(self.ball, dt, self.ball_physics_params)
-            resolve_ball_block_by_inactive_players(
+            blocker = resolve_ball_block_by_inactive_players(
                 self.ball, self.players, pre_flight_position, self.ball_physics_params.block_restitution
             )
+            if blocker is not None:
+                self._on_ball_touched(blocker, TOUCH_DEFLECTION)
             resolve_goal_boundary(self.ball, self.pitch, self.ball_physics_params)
 
         self._update_loose_ball_pickup(dt, pre_flight_position, pre_tick_player_positions)
@@ -436,12 +447,37 @@ class Match(MatchTacklesMixin, MatchGetPossessionMixin):
         if player_id is not None and player_id != old:
             self.ball.last_touched_by_player_id = player_id
             p = self.player_by_id(player_id)
+            self._on_ball_touched(p, TOUCH_POSSESSION)
             if p.on_possession_gained is not None:
                 p.on_possession_gained(p)
             if self.match_logger is not None:
                 self.match_logger.notify_possession_change(
                     self.time_s, self.ball.position, p, old
                 )
+
+    def _on_ball_touched(self, player: Player, kind: str) -> None:
+        """Single hook for every touch of the ball by a player (kinds in
+        engine/offside.py): possession gains (_set_possession: loose-ball
+        pickup, armed redirect, tackle wins, keeper catches), kicks
+        (Player._finish_kick: every kick path), and deflections off an
+        inactive player (resolve_ball_block_by_inactive_players). Offside
+        reads only this hook.
+
+        Note: ball.last_touched_by_player_id keeps its own meaning (last
+        player to POSSESS the ball, written only by _set_possession): the
+        reward attribution in ai/env/outcome.py relies on a deflection not
+        changing it.
+        """
+        if not self.offside_enabled:
+            return
+        call = self.offside_state.on_touch(
+            player, kind, self.players, self.ball.position, self.pitch.half_length,
+            self.tick_index, self.time_s,
+        )
+        if call is not None:
+            self._log_info(f"OFFSIDE: {player.player_id}")
+            if self.match_logger is not None:
+                self.match_logger.notify_offside(self.time_s, self.ball.position, player)
 
     # -------------------------------------------------------------------------
 

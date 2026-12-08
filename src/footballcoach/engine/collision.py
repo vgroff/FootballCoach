@@ -233,7 +233,7 @@ def resolve_ball_block_by_inactive_players(
     players: list[Player],
     previous_ball_position: Vector3,
     block_restitution: float = 0.35,
-) -> None:
+) -> Player | None:
     """Blocks a loose, in-flight ball against any *inactive* player's
     cylinder that it passed through this tick, per the design spec: "you
     shouldn't be able to bump into inactive players... however they can
@@ -254,16 +254,19 @@ def resolve_ball_block_by_inactive_players(
     Only meaningful for a loose ball (this is a no-op if `ball.possessed_by`
     is set, since a possessed ball doesn't undergo free-flight physics
     anyway).
+
+    Returns the player the ball deflected off (a touch: Match routes it to
+    its _on_ball_touched hook for offside), or None if nothing was hit.
     """
     if ball.possessed_by is not None:
-        return
+        return None
 
     start = previous_ball_position.xy()
     end = ball.position.xy()
     segment = end - start
     segment_len = segment.length()
     if segment_len < GEOM_ZERO_EPS:
-        return
+        return None
     direction = segment / segment_len
 
     for player in players:
@@ -304,4 +307,5 @@ def resolve_ball_block_by_inactive_players(
         reflected_xy = velocity_xy - normal * (2.0 * velocity_xy.dot(normal))
         ball.velocity = (reflected_xy * block_restitution).with_z(ball.velocity.z * block_restitution)
         ball.position = Vector3(entry_point_xy.x, entry_point_xy.y, ball.position.z)
-        return  # only block against the first inactive player hit this tick
+        return player  # only block against the first inactive player hit this tick
+    return None

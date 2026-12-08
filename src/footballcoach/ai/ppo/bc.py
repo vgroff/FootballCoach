@@ -367,6 +367,9 @@ def _counterfactual_execution(player: "Player", match: "Match", order) -> dict:
     # exactly -- there's no way to know in advance how many draws (0, 2,
     # or more via retries) execute() will consume.
     _snap_rng_state = match.rng.getstate()
+    # A counterfactual kick or pickup is a ball touch: Match._on_ball_touched
+    # would update the REAL match's offside restrictions / call.
+    _snap_offside_state = match.offside_state.copy()
     # Every attribute of the player and the ball, restored wholesale below on
     # top of the named fields above. The named list missed fields a kick also
     # writes: Player._finish_kick ends a first touch (state CONTROLLING_BALL ->
@@ -509,6 +512,7 @@ def _counterfactual_execution(player: "Player", match: "Match", order) -> dict:
         match.ball.velocity = _snap_ball_velocity
         match.ball.position = _snap_ball_position
         match.rng.setstate(_snap_rng_state)
+        match.offside_state = _snap_offside_state
         match.log_callback = _snap_log_callback
         for _obj, _saved in ((player, _snap_player_vars), (match.ball, _snap_ball_vars)):
             _d = vars(_obj)

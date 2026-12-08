@@ -418,6 +418,10 @@ class Player:
         self.last_kick_direction = (_vel * (1.0 / _vel_len)) if _vel_len > 1e-6 else None
         self.last_kick_power_fraction = float(adjusted_power)
         self.last_kick_spin = spin
+        # Every kick path ends here: the one place a kick is reported as a
+        # touch of the ball (offside, engine/offside.py).
+        from footballcoach.engine.offside import TOUCH_KICK
+        match._on_ball_touched(self, TOUCH_KICK)
         if self.on_kick is not None:
             self.on_kick(self)
 
