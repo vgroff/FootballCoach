@@ -289,9 +289,10 @@ def build_tackle_scenario(
     tackler_tackling_max: float = 0.8,
     dribbler_dribbling_min: float = 0.6,
     dribbler_dribbling_max: float = 0.6,
+    seed: int | None = None,
 ) -> Match:
     """Tackle challenge with randomised separation and optional skill range."""
-    rng = random.Random()
+    rng = random.Random(seed)
     pitch = Pitch.standard()
     separation = rng.uniform(separation_min_m, separation_max_m)
     tackler_tackling = rng.uniform(tackler_tackling_min, tackler_tackling_max)
@@ -370,9 +371,10 @@ def build_sprint_scenario(
     leg_max_m: float = 25.0,
     runner_skill_min: float = 0.7,
     runner_skill_max: float = 0.8,
+    seed: int | None = None,
 ) -> Match:
     """Sprint across a random 5-waypoint course on the pitch."""
-    rng = random.Random()
+    rng = random.Random(seed)
     pitch = Pitch.standard()
     skill = rng.uniform(runner_skill_min, runner_skill_max)
     attrs = PlayerAttributes(skill, skill, skill, 0.5, 0.5, 0.5, 0.5, 0.5)
@@ -399,6 +401,7 @@ def build_goal_to_goal_sprint_scenario(
     *,
     top_speed: float = 1.0,
     acceleration: float = 1.0,
+    seed: int | None = None,
 ) -> Match:
     """Max-stat player sprints from one goal line to the other."""
     pitch = Pitch.standard()
@@ -414,7 +417,7 @@ def build_goal_to_goal_sprint_scenario(
     ui_cfg = load_gameplay_config().get("ui", {})
     match = Match(
         pitch=pitch, players=[player], ball=ball,
-        rng_reduction=rng_reduction, rng=random.Random(),
+        rng_reduction=rng_reduction, rng=random.Random(seed),
         goal_linger_s=ui_cfg.get("goal_linger_s", 3.0),
     )
     player.current_order = MoveOrder(target_position=target, sprint=True, arrival_tolerance_m=1.0)
@@ -430,6 +433,7 @@ def build_sprint_shuttle_scenario(
     distance_m: float = 20.0,
     player_attr: float = 0.7,
     lane_gap_m: float = 10.0,
+    seed: int | None = None,
 ) -> Match:
     """Two identical runners (same attributes, same MoveOrders) sprint
     `distance_m` straight ahead side by side, then sprint straight back to
@@ -466,7 +470,7 @@ def build_sprint_shuttle_scenario(
     ui_cfg = load_gameplay_config().get("ui", {})
     match = Match(
         pitch=pitch, players=[runner, dribbler], ball=ball,
-        rng_reduction=rng_reduction, rng=random.Random(),
+        rng_reduction=rng_reduction, rng=random.Random(seed),
         goal_linger_s=ui_cfg.get("goal_linger_s", 3.0),
     )
     runner.current_order = MoveOrder(target_position=ahead_no_ball, sprint=True)
@@ -491,11 +495,12 @@ def build_close_range_save_scenario(
     shooter_power_max: float = 0.95,
     gk_skill_min: float = 0.65,
     gk_skill_max: float = 0.85,
+    seed: int | None = None,
 ) -> Match:
     """Shot vs keeper with randomised setup each trial."""
     pitch = Pitch.standard()
     half_goal_w = pitch.goal_width_m / 2.0
-    rng = random.Random()
+    rng = random.Random(seed)
 
     gk_speed = rng.uniform(gk_skill_min, gk_skill_max)
     gk_control = rng.uniform(gk_skill_min, gk_skill_max)
@@ -574,9 +579,10 @@ def build_pass_scenario(
     max_distance_m: float = 30.0,
     attr_clamp_min: float = 0.70,
     attr_clamp_max: float = 0.80,
+    seed: int | None = None,
 ) -> Match:
     """Randomised ground pass, clamping kick_precision/ball_control into range."""
-    rng = random.Random()
+    rng = random.Random(seed)
     pitch = Pitch.standard()
     passer_attrs_raw = generate_attributes(tier="premier_league", rng=rng)
     receiver_attrs_raw = generate_attributes(tier="premier_league", rng=rng)
@@ -750,6 +756,7 @@ def build_2v2_scenario(
     tb_max_lead_s: float | None = None,
     tb_pitch_margin_m: float | None = None,
     attacker_ai: str | None = None,
+    seed: int | None = None,
 ) -> Match:
     """2v2: attacker A (ball) passes to attacker B; defender + GK defend.
 
@@ -810,7 +817,7 @@ def build_2v2_scenario(
         vals = {a: float(overrides.get(a, base)) for a in _attr_names}
         return PlayerAttributes(**vals)
 
-    rng = random.Random()
+    rng = random.Random(seed)
     pitch = Pitch.standard()
 
     def make_player(pid: str, team: Team, skill: float, pos: Vector3, gk: bool = False) -> Player:
@@ -1252,12 +1259,13 @@ def build_repulsion_obstacle_scenario(
     *,
     obstacle_on_path: float = 1.0,
     attacker_skill: float = 0.9,
+    seed: int | None = None,
 ) -> Match:
     """Ball carrier runs from x=-20 to x=+20 with a stationary obstacle at
     x=0. obstacle_on_path=1.0 puts it dead on the line; 0.0 puts it 5 m
     to the side. Watch for orbiting vs. clean passage."""
     pitch = Pitch.standard()
-    rng = random.Random()
+    rng = random.Random(seed)
 
     start = Vector3(-20.0, 0.0, 0.0)
     target = Vector3(20.0, 0.0, 0.0)
@@ -1296,6 +1304,7 @@ def build_repulsion_obstacle_no_ball_scenario(
     *,
     obstacle_on_path: float = 1.0,
     attacker_skill: float = 0.9,
+    seed: int | None = None,
 ) -> Match:
     """Identical to build_repulsion_obstacle_scenario except the runner never
     takes possession of the ball -- isolates the pure movement/repulsion
@@ -1303,7 +1312,7 @@ def build_repulsion_obstacle_no_ball_scenario(
     has_ball speed reduction, dribble-loss risk) that the possessed version
     always has active. Ball sits at rest at the start position, uninvolved."""
     pitch = Pitch.standard()
-    rng = random.Random()
+    rng = random.Random(seed)
 
     start = Vector3(-20.0, 0.0, 0.0)
     target = Vector3(20.0, 0.0, 0.0)
@@ -1562,6 +1571,7 @@ def _make_phase1_scenario_pair(checkpoint_dir: str = "checkpoints/phase1_run1"):
         stamina_max: float = float(_cfg.get("stamina_max", 1.0)),
         restitution_sigma: float = float(_cfg.get("restitution_sigma", 0.08)),
         decision_interval_ms: float = DECISION_INTERVAL_MS_DEFAULT,
+        seed: int | None = None,
         **_ignored,  # absorb sim_dt_s etc injected by ScenarioEnv
     ) -> Match:
         # immobile takes priority over both the checkpoint and rules-based
@@ -1604,6 +1614,7 @@ def _make_phase1_scenario_pair(checkpoint_dir: str = "checkpoints/phase1_run1"):
             stamina_max=stamina_max,
             opponent_rules_prob=0.0,
             opponent_immobile_prob=0.0,
+            seed=seed,
         )
 
         # Neural driving goes through NeuralPlayerAI directly (Match.step()
@@ -1971,7 +1982,9 @@ def _make_phase2_2v2_viewer_scenario():
                   second_attacker_onside_depth_max_m=float(max(b_onside_depth_min_m, b_onside_depth_max_m)),
                   second_attacker_width_min_m=float(min(b_width_min_m, b_width_max_m)),
                   second_attacker_width_max_m=float(max(b_width_min_m, b_width_max_m)))
-        trial_seed = None if random_trial else _P2V2_PROBE_SEED0 + int(seed_index)
+        # "Random trial": the UI's own drawn seed (ScenarioLoop.draw_seeds), so
+        # it is logged and reproducible; else the probes' seed 60000 + index.
+        trial_seed = seed if random_trial else _P2V2_PROBE_SEED0 + int(seed_index)
         match = build_1v2_scenario(rng_reduction, sim_dt_s=sim_dt_s, seed=trial_seed, **kw)
         choice = {"attacker": attacker_a, "attacker_2": attacker_b,
                   "defender": defender_ctrl, "keeper": keeper_ctrl}
@@ -1994,6 +2007,7 @@ def _make_phase2_2v2_viewer_scenario():
             )
             shown.append(f"{pid}={c}")
         match._ai_fully_wired = True
+        match.scenario_seed = trial_seed  # the seed actually used (ScenarioLoop logs it)
         log_ui.info(f"2v2 viewer: seed={trial_seed if trial_seed is not None else 'random'}  "
                     f"tiers={tiers}  {'  '.join(shown)}")
         return match
@@ -2292,7 +2306,7 @@ def build_1v1_scenario(
     return match
 
 
-def _build_1v1_phase1_ui_scenario(rng_reduction: float = 0.3, **kwargs) -> Match:
+def _build_1v1_phase1_ui_scenario(rng_reduction: float = 0.3, *, seed: int | None = None, **kwargs) -> Match:
     """SCENARIOS["1v1_phase1"]'s ``build`` -- thin wrapper around
     ``build_1v1_scenario`` that explicitly assigns the trainee's AI.
 
@@ -2310,7 +2324,7 @@ def _build_1v1_phase1_ui_scenario(rng_reduction: float = 0.3, **kwargs) -> Match
     same reason (see its comment there) -- assign Phase1RulesAI here,
     locally, rather than changing the shared builder.
     """
-    match = build_1v1_scenario(rng_reduction, **kwargs)
+    match = build_1v1_scenario(rng_reduction, seed=seed, **kwargs)
     try:
         match.player_by_id("trainee").ai = Phase1RulesAI()
     except KeyError:
@@ -2458,13 +2472,14 @@ def build_mark_standoff_scenario(
     rng_reduction: float = 0.3,
     *,
     marker_skill: float = 0.8,
+    seed: int | None = None,
 ) -> Match:
     """MarkOrder standoff (3-player): carrier (Team.RIGHT) holds the ball at (-5, 8);
     target (Team.RIGHT) is an off-ball runner at (20, 0); marker (Team.LEFT) marks
     the target, standing 1.5 m between them and the carrier.
     Watch whether the marker settles on the ideal standoff point or oscillates."""
     pitch = Pitch.standard()
-    rng = random.Random()
+    rng = random.Random(seed)
 
     carrier_pos = Vector3(-5, 8, 0)
     target_pos = Vector3(20, 0, 0)
@@ -2514,6 +2529,7 @@ def build_penalty_corner_accuracy_scenario(
     rng_reduction: float = 0.3,
     *,
     kicker_precision: float = 0.5,
+    seed: int | None = None,
 ) -> Match:
     """Penalty kicker running at full pace, aiming at the bottom corner of the
     right goal, no goalkeeper. Mirrors test_penalty_balance.py exactly:
@@ -2521,7 +2537,7 @@ def build_penalty_corner_accuracy_scenario(
     At precision=0.5 the target is 50-80% scored; at 0.8 it is 85-95%."""
     pitch = Pitch.standard()
     penalty_spot = pitch.penalty_spot(left=False)
-    rng = random.Random()
+    rng = random.Random(seed)
 
     kicker_attrs = PlayerAttributes(
         top_speed=0.7, acceleration=0.7, stamina=1.0,
@@ -2568,6 +2584,7 @@ def build_gk_far_post_scenario(
     *,
     gk_attr: float = 0.5,
     shot_distance_m: float = 25.0,
+    seed: int | None = None,
 ) -> Match:
     """GK starts pinned at the near post; shot aimed at the far corner.
     Mirrors test_save_balance.py's far-post test: shooter at shot_distance_m
@@ -2575,7 +2592,7 @@ def build_gk_far_post_scenario(
     Vary gk_attr to see whether speed/accel makes a meaningful difference."""
     pitch = Pitch.standard()
     half_goal_w = pitch.goal_width_m / 2.0
-    rng = random.Random()
+    rng = random.Random(seed)
 
     gk_attrs = PlayerAttributes(
         top_speed=gk_attr, acceleration=gk_attr, stamina=0.8,
@@ -2927,6 +2944,11 @@ class ScenarioLoop:
     linger_s: float = field(
         default_factory=lambda: load_gameplay_config().get("ui", {}).get("scenario_linger_s", 3.0)
     )
+    draw_seeds: bool = False
+    """UI only (app.py): draw a fresh seed for every trial and pass it to the
+    builder's ``seed`` parameter (when it has one and ``kwargs`` does not
+    already pin one), so the trial can be logged and reproduced. False
+    (default: training envs, replay) = build exactly as before."""
     terminal_outcomes: frozenset | None = None
     """Allowlist of outcome keys that may actually end a trial.  Any outcome
     returned by ``_trial_outcome`` that is *not* in this set is silently
@@ -2967,6 +2989,10 @@ class ScenarioLoop:
     # None for non-phase-1 scenarios. Read by the UI during linger; see
     # ai/env/reward.py's phase1_terminal_reward_only().
     _pending_terminal_rewards: dict[str, float] | None = field(default=None, init=False, repr=False)
+    last_seed: int | None = field(default=None, init=False)
+    """The seed the current trial was built from (the builder's own
+    ``match.scenario_seed`` when it sets one, else the seed passed to it);
+    None when the builder is not seedable and no seed was given."""
     last_outcome: str | None = field(default=None, init=False)
     """The outcome key (after outcome_remap) of the most recently completed
     trial; None before any trial has completed. Set at the same moment
@@ -2983,8 +3009,21 @@ class ScenarioLoop:
         self.outcomes.update({key: 0 for key in RAW_OUTCOME_KEYS})
         self._start_trial()
 
+    def _builder_takes_seed(self) -> bool:
+        import inspect
+        try:
+            return "seed" in inspect.signature(self.definition.build).parameters
+        except (TypeError, ValueError):
+            return False
+
     def _start_trial(self) -> None:
-        self._match = self.definition.build(self.rng_reduction, **self.kwargs)
+        kwargs = self.kwargs
+        if self.draw_seeds and "seed" not in kwargs and self._builder_takes_seed():
+            kwargs = {**kwargs, "seed": random.SystemRandom().randrange(2 ** 31)}
+        self._match = self.definition.build(self.rng_reduction, **kwargs)
+        self.last_seed = getattr(self._match, "scenario_seed", None)
+        if self.last_seed is None:
+            self.last_seed = kwargs.get("seed")
         self._trial_tick = 0
         self._initial_carrier_id = self._match.ball.possessed_by
         self._initial_scoreboard = (

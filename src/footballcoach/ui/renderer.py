@@ -326,8 +326,34 @@ def corner_flag_world_points(
     return CornerFlagGeometry(base=(cx, cy), top=top, attach=attach, tip=tip)
 
 
+_LOG_BOX_W = 480
+_HOTKEY_BAR_H = 34  # hotkey bar height: the log sits just above it
+_LOG_TOP_MARGIN = 28  # room above an expanded box for its Collapse button
+
+
+def game_log_expanded_lines(screen_h: int, line_h: int, linger_h: int = 0) -> int:
+    """How many log rows fit in the expanded (full-height) log box."""
+    return (screen_h - _HOTKEY_BAR_H - 4 - _LOG_TOP_MARGIN - 6 - linger_h) // max(1, line_h)
+
+
+def game_log_box(screen_size: tuple[int, int], n_lines: int, line_h: int, linger_h: int,
+                 expanded: bool) -> tuple[int, int, int, int]:
+    """(x, y, w, h) of the game-log box: bottom-right above the hotkey bar,
+    sized to its rows; expanded = from near the top of the screen down to the
+    hotkey bar (full height)."""
+    sw, sh = screen_size
+    box_x = sw - _LOG_BOX_W - 6
+    bottom = sh - _HOTKEY_BAR_H - 4
+    if expanded:
+        box_y = _LOG_TOP_MARGIN
+        return box_x, box_y, _LOG_BOX_W, bottom - box_y
+    box_h = n_lines * line_h + 6 + linger_h
+    return box_x, bottom - box_h, _LOG_BOX_W, box_h
+
+
 class Renderer:
     def __init__(self, camera: Camera) -> None:
+        self.log_toggle_rect: "pygame.Rect | None" = None  # the game log's Expand / Collapse button
         self.camera = camera
         pygame.font.init()
         self.hud_font = pygame.font.Font(style.FONT_NAME, style.HUD_FONT_SIZE)
@@ -2621,9 +2647,15 @@ class Renderer:
         min_level: "LogLevel",
         max_lines: int = 8,
         mouse_pos: tuple[int, int] | None = None,
+        expanded: bool = False,
     ) -> None:
         """Draws the most recent log entries as a scrolling text box in the
         bottom-right corner of the screen.  Newest entries at the bottom.
+        ``expanded`` (the log panel's Expand / Collapse button, user
+        2026-12-08): the box runs the full height of the screen (top down to
+        the hotkey bar) and shows as many entries as fit. The button's rect is
+        kept in ``self.log_toggle_rect`` for the app's click handling (None
+        when the log is not drawn).
         No interactive scrollbar — intentionally simple for a playtesting tool.
         Runs of consecutive identical messages are merged into one row
         (``GameLog.collapsed_entries``): the clock shows the first-last time
@@ -2644,21 +2676,20 @@ class Renderer:
         before this param existed.
         """
         from footballcoach.ui.gamelog import LogLevel
-        entries = game_log.collapsed_entries(min_level)[-max_lines:]
+        self.log_toggle_rect = None
         linger_frac = getattr(game_log, "linger_frac", 0.0)  # 0.0 = not lingering
         show_linger = linger_frac > 0.0
+        line_h = self.hud_font.get_height() + 2
+        linger_h = line_h * 2 + 2 if show_linger else 0
+        if expanded:
+            max_lines = max(1, game_log_expanded_lines(surface.get_height(), line_h, linger_h))
+        entries = game_log.collapsed_entries(min_level)[-max_lines:]
         if not entries and not show_linger:
             return
 
-        line_h = self.hud_font.get_height() + 2
-        box_w = 480
         # linger gets its own label row plus a separate bar row so the text
         # never overlaps the fill rect underneath it.
-        linger_h = line_h * 2 + 2 if show_linger else 0
-        box_h = len(entries) * line_h + 6 + linger_h
-        bar_h = 34  # hotkey bar height — sit just above it
-        box_x = surface.get_width() - box_w - 6
-        box_y = surface.get_height() - bar_h - box_h - 4
+        box_x, box_y, box_w, box_h = game_log_box(surface.get_size(), len(entries), line_h, linger_h, expanded)
 
         bg = pygame.Surface((box_w, box_h), pygame.SRCALPHA)
         bg.fill((10, 10, 18, 180))
@@ -2703,6 +2734,20 @@ class Renderer:
                 if mouse_pos is not None and row_rect.collidepoint(mouse_pos):
                     hovered_detail = entry.detail
                     hovered_row_y = row_y
+
+        # Expand / Collapse toggle, sitting on the box's top edge (right end).
+        toggle_text = self.hud_font.render("Collapse" if expanded else "Expand", True, style.HUD_ACCENT)
+        tw, th = toggle_text.get_width() + 12, toggle_text.get_height() + 4
+        toggle_rect = pygame.Rect(box_x + box_w - tw, box_y - th, tw, th)
+        if toggle_rect.top < 0:
+            toggle_rect.top = box_y  # expanded to the top: put it just inside the box
+        hover = mouse_pos is not None and toggle_rect.collidepoint(mouse_pos)
+        tbg = pygame.Surface(toggle_rect.size, pygame.SRCALPHA)
+        tbg.fill((40, 40, 70, 230) if hover else (10, 10, 18, 200))
+        surface.blit(tbg, toggle_rect.topleft)
+        pygame.draw.rect(surface, style.HUD_ACCENT, toggle_rect, 1, border_radius=4)
+        surface.blit(toggle_text, (toggle_rect.x + 6, toggle_rect.y + 2))
+        self.log_toggle_rect = toggle_rect
 
         if hovered_detail is not None:
             self._draw_log_tooltip(surface, hovered_detail, box_x, hovered_row_y)

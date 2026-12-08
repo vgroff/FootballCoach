@@ -259,7 +259,8 @@ class App:
         self._zoom_plus_rect = pygame.Rect(0, 0, 0, 0)
 
         # Game log
-        self.game_log = GameLog(max_entries=50)
+        self.game_log = GameLog(max_entries=200)  # enough history for the expanded (full-height) log
+        self.log_expanded = False  # the log panel's Expand / Collapse button
         self.log_min_level = LogLevel.INFO
 
         # Auto-pause notification: set when a human-issued order completes.
@@ -356,6 +357,9 @@ class App:
                 self._scenario_params_ui.scrollbar_dragging = False
             elif self.screen == Screen.SCENARIO_PARAMS and event.type == pygame.MOUSEWHEEL:
                 self._scroll_open_dropdown(event)
+            elif (self.screen == Screen.MATCH and event.type == pygame.MOUSEBUTTONDOWN and event.button == 1
+                    and self.renderer.log_toggle_rect is not None and self.renderer.log_toggle_rect.collidepoint(event.pos)):
+                self.log_expanded = not self.log_expanded
             elif self.screen == Screen.MATCH and event.type == pygame.MOUSEBUTTONDOWN and self.help_button_rect.collidepoint(event.pos):
                 self.show_help = not self.show_help
             elif self.screen == Screen.MATCH and not self.show_help and event.type == pygame.MOUSEBUTTONDOWN and self._speed_minus_rect.collidepoint(event.pos):
@@ -797,17 +801,26 @@ class App:
     ) -> None:
         """Builds a ScenarioLoop and begins the first trial."""
         self._sim_speed = sim_speed
-        loop = scenarios.ScenarioLoop(definition=definition, kwargs=kwargs or {}, timeout_ticks=timeout_ticks)
+        loop = scenarios.ScenarioLoop(definition=definition, kwargs=kwargs or {}, timeout_ticks=timeout_ticks,
+                                      draw_seeds=True)
         self._scenario_loop = loop
         self._physics_acc_s = 0.0
         self.match = loop.match
         self._wire_fresh_match(loop.match)
+        self._log_trial_seed(loop)
         self.mode_label = f"Balance scenario: {definition.label}"
         self.screen = Screen.MATCH
         self.is_training_mode = False
         self._last_goal_tally = (0, 0)
         self._pause_notification = None
         self._auto_paused = False
+
+    def _log_trial_seed(self, loop: "scenarios.ScenarioLoop") -> None:
+        """First match-log line of every scenario trial: the seed it was built
+        from (user, 2026-12-08), so a trial can be found and replayed."""
+        seed = loop.last_seed
+        text = f"Scenario seed: {seed}" if seed is not None else "Scenario seed: n/a (builder not seedable)"
+        self.game_log.add(LogLevel.INFO, text, loop.match.time_s)
 
     def _wire_match_log(self, match: Match) -> None:
         """Attach the game log callback to a newly created Match."""
@@ -957,6 +970,7 @@ class App:
                 if trial_ended:
                     # New trial started — re-wire everything for the fresh match.
                     self._wire_fresh_match(loop.match)
+                    self._log_trial_seed(loop)
                     break  # render one frame of the new trial before stepping further
                 else:
                     if self.input_controller is not None:
@@ -1309,7 +1323,8 @@ class App:
             self.game_log.linger_frac = 0.0
             self.game_log.linger_outcome = None
             self.game_log.linger_rewards = None
-        self.renderer.draw_game_log(self.surface, self.game_log, self.log_min_level, mouse_pos=pygame.mouse.get_pos())
+        self.renderer.draw_game_log(self.surface, self.game_log, self.log_min_level, mouse_pos=pygame.mouse.get_pos(),
+                                    expanded=self.log_expanded)
         if self._pause_notification:
             self.renderer.draw_pause_notification(self.surface, self._pause_notification)
 
