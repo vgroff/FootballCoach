@@ -43,7 +43,12 @@ def picked(monkeypatch):
     if label == "(none)":
         pytest.skip("no phase-2 checkpoints on this machine")
     monkeypatch.setattr(s, "_load_trainer", lambda path: (_Trainer(), None))
-    return label
+    # The scenario caches loaded trainers for the life of the module: clear it
+    # around the test, or the fake trainer leaks into later tests on this worker
+    # (test_scenario_loop[phase2_neural_attacker] then hit its raising sampler).
+    DEF.build.trainer_cache.clear()
+    yield label
+    DEF.build.trainer_cache.clear()
 
 
 def test_a_picked_checkpoint_drives_every_role_with_task_id_2(picked):

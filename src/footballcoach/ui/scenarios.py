@@ -1868,6 +1868,7 @@ def _make_phase2_attacker_scenario():
         log_ui.info(f"Phase 2 UI: checkpoint={checkpoint if trainer is not None else '-'}  {roles}  keeper={keeper}")
         return match
 
+    build.trainer_cache = trainer_cache  # tests that fake _load_trainer clear it (else the fake leaks into later tests)
     return build, params
 
 
@@ -1997,6 +1998,7 @@ def _make_phase2_2v2_viewer_scenario():
                     f"tiers={tiers}  {'  '.join(shown)}")
         return match
 
+    build.trainer_cache = trainer_cache
     return build, params
 
 
