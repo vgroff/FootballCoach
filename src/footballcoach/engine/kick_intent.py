@@ -166,10 +166,11 @@ def kick_label_fields(player: "Player", match: "Match", intent: KickIntent) -> O
     if plan is None:
         return None
     direction = plan.direction
+    spin = intent.spin if intent.kind in ("direction", "aim") else Vector3.zero()
     if intent.kind == "direction":
         power = float(intent.power_fraction)
     else:
-        from footballcoach.engine.kicking import max_kick_speed_mps, running_power_multiplier
+        from footballcoach.engine.kicking import max_kick_speed_mps, running_power_multiplier, spin_cost_factors
         from footballcoach.engine.movement import effective_top_speed
 
         top_speed = effective_top_speed(
@@ -179,7 +180,10 @@ def kick_label_fields(player: "Player", match: "Match", intent: KickIntent) -> O
         run_mult = running_power_multiplier(
             match.kicking_params.running_power_coefficient, player.velocity, direction, top_speed,
         )
-        power = plan.speed / max(max_kick_speed_mps(match.kicking_params, player.attributes.kick_power) * run_mult,
-                                 GEOM_ZERO_EPS)
-    spin = intent.spin if intent.kind in ("direction", "aim") else Vector3.zero()
+        # plan.speed already includes the spin's pace cost, and the network's
+        # kick_with_direction(direction, power, spin) will charge it again --
+        # so divide it out here (exactly 1.0 for a spin-free kick).
+        _, spin_speed_mult = spin_cost_factors(match.kicking_params, spin, player.attributes.kick_precision)
+        power = plan.speed / max(max_kick_speed_mps(match.kicking_params, player.attributes.kick_power)
+                                 * run_mult * spin_speed_mult, GEOM_ZERO_EPS)
     return {"direction": direction, "power_fraction": power, "spin": spin}

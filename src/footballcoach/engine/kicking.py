@@ -40,8 +40,19 @@ class KickingParams:
     running_direction_precision_penalty_mid: float   # penalty at cos_low boundary (default 0.25 = -25%)
     running_direction_precision_penalty_max: float   # penalty at cos=-1 (default 0.75 = -75%)
     running_direction_min_speed_mps: float           # min kicker speed to apply penalty (default 1.0)
-    max_spin_base_rad_s: float = 8.0
-    max_spin_precision_scale: float = 0.2
+    # Defaults match physics.json (reconciled 2026-12-08; they used to be
+    # 8.0 / 0.2 while physics.json said 20 / 35, see
+    # agent_plans/spin_implementation_plan.md section 7.2).
+    max_spin_base_rad_s: float = 20.0
+    max_spin_precision_scale: float = 35.0
+    # Spin cost (2026-12-08, agent_plans/pre_2v2_plan.md section 3.1): with
+    # s = |spin| / max_spin_rad_s(precision), every kick's aim sigma is
+    # multiplied by (1 + spin_error_mult * s**spin_cost_exponent) and its
+    # launch speed by (1 - spin_speed_penalty * s**spin_cost_exponent). See
+    # spin_cost_factors(). 0 / 0 = spin is free (the old behaviour).
+    spin_error_mult: float = 0.5
+    spin_speed_penalty: float = 0.2
+    spin_cost_exponent: float = 1.5
 
     @staticmethod
     def from_config() -> "KickingParams":
@@ -61,14 +72,82 @@ class KickingParams:
             running_direction_precision_penalty_mid=d.get("running_direction_precision_penalty_mid", 0.25),
             running_direction_precision_penalty_max=d.get("running_direction_precision_penalty_max", 0.75),
             running_direction_min_speed_mps=d.get("running_direction_min_speed_mps", 1.0),
-            max_spin_base_rad_s=d.get("max_spin_base_rad_s", 8.0),
-            max_spin_precision_scale=d.get("max_spin_precision_scale", 0.2),
+            max_spin_base_rad_s=d.get("max_spin_base_rad_s", 20.0),
+            max_spin_precision_scale=d.get("max_spin_precision_scale", 35.0),
+            spin_error_mult=d.get("spin_error_mult", 0.5),
+            spin_speed_penalty=d.get("spin_speed_penalty", 0.2),
+            spin_cost_exponent=d.get("spin_cost_exponent", 1.5),
         )
 
 
 def max_spin_rad_s(params: KickingParams, kick_precision: float) -> float:
     """Maximum spin magnitude a player can impart, scaling with kick_precision."""
     return params.max_spin_base_rad_s + kick_precision * params.max_spin_precision_scale
+
+
+def spin_cost_factors(params: KickingParams, spin: Vector3, kick_precision: float) -> tuple[float, float]:
+    """``(sigma_multiplier, speed_multiplier)`` a kick pays for its spin.
+
+    With ``s = |spin| / max_spin_rad_s(params, kick_precision)`` (the fraction
+    of the kicker's own maximum spin used) and ``c = s ** spin_cost_exponent``:
+    ``sigma_multiplier = 1 + spin_error_mult * c`` and
+    ``speed_multiplier = 1 - spin_speed_penalty * c``. Zero spin costs nothing
+    (exactly (1.0, 1.0)). Single source for every kick path (kick_ball,
+    kick_ball_from_direction; pass_ball launches spin-free). ``s`` is not
+    capped: no kick path produces spin above the cap (the UI clamps to it and
+    the neural head maps onto the unit disc), and the speed multiplier is
+    floored at 0 so an out-of-range caller can't reverse the ball.
+    """
+    mag = spin.length()
+    if mag <= 0.0:
+        return 1.0, 1.0
+    s = mag / max(max_spin_rad_s(params, kick_precision), 1e-9)
+    c = s ** params.spin_cost_exponent
+    return 1.0 + params.spin_error_mult * c, max(0.0, 1.0 - params.spin_speed_penalty * c)
+
+
+def spin_basis(direction_unit3: Vector3) -> tuple[Vector3, Vector3]:
+    """``(topspin_axis, sidespin_axis)``: an orthonormal basis of the plane
+    perpendicular to the kick direction ``d`` (spin along ``d`` has no Magnus
+    effect, so it is left out). ``topspin_axis = up x d`` (horizontal; with
+    the Magnus force ``spin x v``, positive spin about it pushes the ball
+    DOWN = dipping topspin), ``sidespin_axis = d x topspin_axis`` (world-up
+    for a flat kick, tilting with elevation; positive spin about it curls
+    the ball to the kicker's LEFT). Same construction as
+    agent_plans/spin_implementation_plan.md section 2.1.1 up to the signs
+    (chosen so positive = topspin / curl left), exact for lofted kicks. Under
+    any horizontal reflection of the kick, the topspin coefficient of a
+    mirrored spin is unchanged and the sidespin coefficient negates. A
+    (physically unreachable) vertical kick falls back to topspin_axis = +x."""
+    d = direction_unit3.normalized()
+    top = Vector3(0.0, 0.0, 1.0).cross(d)
+    top = top.normalized() if top.length() > 1e-6 else Vector3(1.0, 0.0, 0.0)
+    side = d.cross(top).normalized()
+    return top, side
+
+
+def square_to_disc(u: float, v: float) -> tuple[float, float]:
+    """Smooth bijection of the square [-1, 1]^2 onto the unit disc
+    (x = u*sqrt(1 - v^2/2), y = v*sqrt(1 - u^2/2)): two independent bounded
+    spin coefficients become a spin of at most the maximum magnitude, with
+    no clamp. Axes map to themselves (u alone -> x = u), corners to the
+    diagonal on the circle."""
+    return u * math.sqrt(max(0.0, 1.0 - 0.5 * v * v)), v * math.sqrt(max(0.0, 1.0 - 0.5 * u * u))
+
+
+def spin_from_coefficients(
+    params: KickingParams, direction_unit3: Vector3, topspin: float, sidespin: float, kick_precision: float,
+) -> Vector3:
+    """World spin vector (rad/s) from the neural kick head's two signed
+    coefficients in [-1, 1] (topspin/backspin, sidespin), in the basis of
+    ``spin_basis(direction_unit3)``, scaled by the kicker's own
+    ``max_spin_rad_s`` after ``square_to_disc``. Positive topspin dips the
+    ball, positive sidespin curls it to the kicker's left (see spin_basis)."""
+    x, y = square_to_disc(float(topspin), float(sidespin))
+    if x == 0.0 and y == 0.0:
+        return Vector3.zero()
+    top, side = spin_basis(direction_unit3)
+    return (top * x + side * y) * max_spin_rad_s(params, kick_precision)
 
 
 @dataclass(frozen=True)
@@ -524,8 +603,9 @@ def kick_ball(
     dir_precision_mult = running_direction_precision_multiplier(kicker_velocity, aim_dir, params)
     effective_precision = kick_precision * dir_precision_mult
     effective_power = max(0.0, min(1.0, power_fraction)) * run_mult
-    sigma = kick_sigma_rad(params, effective_precision, effective_power, rng_reduction) * difficulty_multiplier
-    speed = max_kick_speed_mps(params, kick_power_attr) * max(0.0, min(1.0, power_fraction)) * run_mult
+    spin_sigma_mult, spin_speed_mult = spin_cost_factors(params, spin, kick_precision)
+    sigma = kick_sigma_rad(params, effective_precision, effective_power, rng_reduction) * difficulty_multiplier * spin_sigma_mult
+    speed = max_kick_speed_mps(params, kick_power_attr) * max(0.0, min(1.0, power_fraction)) * run_mult * spin_speed_mult
 
     _log_kick_debug(
         "kick_ball", kicker_velocity, aim_dir, run_mult, dir_precision_mult,
@@ -652,8 +732,9 @@ def kick_ball_from_direction(
     dir_precision_mult = running_direction_precision_multiplier(kicker_velocity, direction_unit3, params)
     effective_precision = kick_precision * dir_precision_mult
     effective_power = max(0.0, min(1.0, power_fraction)) * run_mult
-    sigma = kick_sigma_rad(params, effective_precision, effective_power, rng_reduction) * difficulty_multiplier
-    speed = max_kick_speed_mps(params, kick_power_attr) * max(0.0, min(1.0, power_fraction)) * run_mult
+    spin_sigma_mult, spin_speed_mult = spin_cost_factors(params, spin, kick_precision)
+    sigma = kick_sigma_rad(params, effective_precision, effective_power, rng_reduction) * difficulty_multiplier * spin_sigma_mult
+    speed = max_kick_speed_mps(params, kick_power_attr) * max(0.0, min(1.0, power_fraction)) * run_mult * spin_speed_mult
 
     horiz_len = direction_unit3.xy().length()
     yaw = direction_unit3.xy().angle_xy() if horiz_len > GEOM_ZERO_EPS else 0.0
