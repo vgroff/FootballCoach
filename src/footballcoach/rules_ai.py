@@ -1005,6 +1005,47 @@ class RulesAttackerAI(_RulesBasedAI):
         acc = effective_acceleration(mp, p.attributes.acceleration, p.stamina, p.is_goalkeeper)
         return sprint_eta(dist, p.speed_mps, top, acc)
 
+    @staticmethod
+    def _ticks_to_next_decision(p: Player) -> int:
+        """Ticks until ``p``'s AI next decides (it reacts to a kick no sooner):
+        read from the AI's own cadence counter (rules and network AIs alike,
+        through scenario wrappers). At least 1: a kick this tick is seen at
+        the next decision at the earliest."""
+        ai = p.ai
+        while ai is not None:
+            if hasattr(ai, "decision_interval_ticks") and hasattr(ai, "_ticks_since_decision"):
+                return max(1, int(ai.decision_interval_ticks) - int(ai._ticks_since_decision))
+            ai = getattr(ai, "_inner", None)
+        return 1
+
+    def _eta_to(self, p: Player, tx: float, ty: float, reach: float, match: Match) -> float:
+        """Time for ``p`` to get within ``reach`` of (tx, ty) after a kick NOW:
+        until his next decision he keeps his current velocity; then only his
+        velocity component TOWARD the point counts (running away, he first
+        brakes to a stop at the engine's braking rate, drifting further away),
+        and he sprints the rest (movement.sprint_eta: flat acceleration to top
+        speed). The perpendicular part of his velocity is ignored (generous to
+        him)."""
+        mp = match.movement_params
+        top = effective_top_speed(mp, p.attributes.top_speed, p.stamina, has_ball=False,
+                                  is_goalkeeper=p.is_goalkeeper)
+        acc = effective_acceleration(mp, p.attributes.acceleration, p.stamina, p.is_goalkeeper)
+        brake = acc * mp.standstill_decel_multiplier
+        delay = self._ticks_to_next_decision(p) * match.dt_s
+        x = p.position.x + p.velocity.x * delay
+        y = p.position.y + p.velocity.y * delay
+        dx, dy = tx - x, ty - y
+        dist = math.hypot(dx, dy) - reach
+        if dist <= 0.0:
+            return delay
+        ux, uy = dx / (dist + reach), dy / (dist + reach)
+        v_par = p.velocity.x * ux + p.velocity.y * uy
+        if v_par >= 0.0:
+            return delay + sprint_eta(dist, v_par, top, acc)
+        t_stop = -v_par / max(brake, GEOM_ZERO_EPS)
+        drift = v_par * v_par / (2.0 * max(brake, GEOM_ZERO_EPS))
+        return delay + t_stop + sprint_eta(dist + drift, 0.0, top, acc)
+
     # --- on the ball ----------------------------------------------------------
     def _pass_is_safe(self, passer: Player, plan, match: Match) -> bool:
         return self._pass_unsafe_reason(passer, plan, match) is None
@@ -1022,13 +1063,19 @@ class RulesAttackerAI(_RulesBasedAI):
         # counting his reach (a keeper claims with his hands).
         receiver_t = plan.travel_time_s * max(self.through_ball.lead_scale, 1.0)
         after = float(self.cfg["opponent_after_receiver_margin_s"])
-        for o in match.players:
-            if o.team == passer.team or o.state != PlayerState.ACTIVE:
-                continue
-            who = "keeper" if o.is_goalkeeper else o.player_id
+        opponents = [o for o in match.players if o.team != passer.team and o.state == PlayerState.ACTIVE]
+        # The meeting point: name the opponent who would get there FIRST (not
+        # just the first one listed who beats the receiver).
+        first = None
+        for o in opponents:
             reach = float(self.cfg["keeper_reach_m"] if o.is_goalkeeper else self.cfg["outfield_reach_m"])
-            if self._sprint_eta(o, max(0.0, o.position.xy().distance_to(b) - reach), match) < receiver_t + after:
-                return f"{who} gets to the meeting point first"
+            eta = self._eta_to(o, b.x, b.y, reach, match)
+            if eta < receiver_t + after and (first is None or eta < first[0]):
+                first = (eta, o)
+        if first is not None:
+            return f"{'keeper' if first[1].is_goalkeeper else first[1].player_id} gets to the meeting point first"
+        for o in opponents:
+            who = "keeper" if o.is_goalkeeper else o.player_id
             if ab_len2 > GEOM_ZERO_EPS:
                 ox, oy = o.position.x - a.x, o.position.y - a.y
                 u = max(0.0, min(1.0, (ox * abx + oy * aby) / ab_len2))
@@ -1036,8 +1083,7 @@ class RulesAttackerAI(_RulesBasedAI):
                 perp = math.hypot(o.position.x - cx, o.position.y - cy)
                 if 0.0 < u < 1.0 and perp <= clearance:
                     return f"{who} standing in the lane"
-                gap = max(0.0, perp - clearance)
-                if self._sprint_eta(o, gap, match) < plan.travel_time_s * u - margin:
+                if self._eta_to(o, cx, cy, clearance, match) < plan.travel_time_s * u - margin:
                     return f"{who} cuts the lane"
         return None
 
