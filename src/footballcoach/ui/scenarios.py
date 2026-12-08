@@ -668,6 +668,7 @@ from footballcoach.rules_ai import (
     BallReceiverThenShootAI,
     CarryThenPassAI,
     NeuralPlayerAI,
+    RulesAttackerAI,
     PassReceiverAI,
     StagedGoalkeeperAI,
     Phase1RulesAI,
@@ -748,6 +749,7 @@ def build_2v2_scenario(
     tb_lead_scale: float | None = None,
     tb_max_lead_s: float | None = None,
     tb_pitch_margin_m: float | None = None,
+    attacker_ai: str | None = None,
 ) -> Match:
     """2v2: attacker A (ball) passes to attacker B; defender + GK defend.
 
@@ -768,6 +770,10 @@ def build_2v2_scenario(
     ``pass_delay_s`` — A carries the ball toward goal this long before passing.
     ``tb_arrival_speed_mps`` / ``tb_lead_scale`` / ``tb_max_lead_s`` / ``tb_pitch_margin_m``
     — ThroughBallParams (see that class).
+    ``attacker_ai`` — "scripted" (A: CarryThenPassAI, B: BallReceiverThenShootAI) or
+    "rules" (both attackers RulesAttackerAI: decides carry / pass / shoot and off-ball
+    runs itself; pass_mode / pass_delay_s / pass_power_multiplier are then unused, the
+    tb_* knobs still set its through ball).
     """
     _cfg = _2v2_cfg()
     if attacker_skill_min is None: attacker_skill_min = float(_cfg.get("attacker_skill_min", 0.7))
@@ -791,6 +797,7 @@ def build_2v2_scenario(
     if tb_lead_scale is None: tb_lead_scale = float(_cfg.get("tb_lead_scale", 1.05))
     if tb_max_lead_s is None: tb_max_lead_s = float(_cfg.get("tb_max_lead_s", 3.0))
     if tb_pitch_margin_m is None: tb_pitch_margin_m = float(_cfg.get("tb_pitch_margin_m", 2.0))
+    if attacker_ai is None: attacker_ai = str(_cfg.get("attacker_ai", "scripted"))
 
     _attr_names = ("top_speed", "acceleration", "stamina", "kick_precision",
                    "kick_power", "dribbling", "ball_control", "tackling")
@@ -880,6 +887,14 @@ def build_2v2_scenario(
     attacker_b.ai = _IdleFallbackAI(BallReceiverThenShootAI(
         shoot_immediately=rng.random() < shoot_immediately_probability,
     ))
+    if attacker_ai == "rules":
+        # One rules AI for both attackers (the rng draw above is kept so a
+        # seed's other draws do not shift between modes).
+        tb_rules = ThroughBallParams(arrival_speed_mps=tb_arrival_speed_mps, lead_scale=tb_lead_scale,
+                                     max_lead_s=tb_max_lead_s, pitch_margin_m=tb_pitch_margin_m)
+        attacker_a.current_order = None
+        attacker_a.ai = RulesAttackerAI(through_ball=tb_rules)
+        attacker_b.ai = RulesAttackerAI(through_ball=tb_rules)
     # Phase1RulesAI.decide() unconditionally sets a fresh order every call
     # (see its own docstring) -- no idle-fallback gap to wrap.
     defender.ai = Phase1RulesAI()
@@ -2368,6 +2383,7 @@ def _build_2v2_params() -> list:
         ScenarioParam("defender_dist_from_goal_m", "Defender: dist from goal (m)", 1.0, 50.0, 0.5, float(c.get("defender_dist_from_goal_m", 8.0))),
         ScenarioParam("defender_y_m", "Defender: lateral position (m)", -20.0, 20.0, 0.5, float(c.get("defender_y_m", 0.0))),
         ScenarioParam("pass_power_multiplier", "Pass power multiplier (led mode)", 0.5, 5.0, 0.1, float(c.get("pass_power_multiplier", 1.5))),
+        ScenarioChoiceParam("attacker_ai", "Attacker AI (scripted pass / rules decides)", ("scripted", "rules"), str(c.get("attacker_ai", "scripted"))),
         ScenarioChoiceParam("pass_mode", "Pass mode", ("through", "led"), str(c.get("pass_mode", "through"))),
         ScenarioParam("pass_delay_s", "A carries before passing (s)", 0.0, 5.0, 0.1, float(c.get("pass_delay_s", 0.0))),
         ScenarioParam("tb_arrival_speed_mps", "Through ball: arrival speed (m/s)", 0.5, 15.0, 0.5, float(c.get("tb_arrival_speed_mps", 8.0))),

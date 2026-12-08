@@ -17,6 +17,8 @@
     "defender_dist_from_goal_m": 7.5,
     "defender_y_m": -5.8,
     "pass_power_multiplier": 3.4,
+    "attacker_ai": "scripted",
+    "_comment_attacker_ai_20261208": "'scripted' (A carries pass_delay_s then passes once, B receives and shoots) or 'rules' (both attackers RulesAttackerAI, orders.json rules_attacker; the tb_* knobs set its through ball). Scripted stays the default until the user picks.",
     "pass_mode": "through",
     "pass_delay_s": 0.0,
     "tb_arrival_speed_mps": 8.0,
