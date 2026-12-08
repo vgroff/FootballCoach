@@ -101,7 +101,7 @@ def spin_cost_factors(params: KickingParams, spin: Vector3, kick_precision: floa
     mag = spin.length()
     if mag <= 0.0:
         return 1.0, 1.0
-    s = mag / max(max_spin_rad_s(params, kick_precision), 1e-9)
+    s = mag / max(max_spin_rad_s(params, kick_precision), GEOM_ZERO_EPS)
     c = s ** params.spin_cost_exponent
     return 1.0 + params.spin_error_mult * c, max(0.0, 1.0 - params.spin_speed_penalty * c)
 

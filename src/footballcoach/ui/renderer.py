@@ -2438,6 +2438,7 @@ class Renderer:
             player_velocity=player.velocity,
             player_top_speed_mps=top_speed,
             aim_dir_x=ku.aim_dir_x, aim_dir_y=ku.aim_dir_y,
+            spin=ku.spin, kick_precision=player.attributes.kick_precision,
         )
         if speed_mps < 0.1:
             return
@@ -2456,6 +2457,7 @@ class Renderer:
             player.attributes.kick_precision, ku.power_fraction,
             player_velocity=player.velocity,
             aim_dir_x=ku.aim_dir_x, aim_dir_y=ku.aim_dir_y,
+            spin=ku.spin,
         )
         left_pts, right_pts = build_cone_boundaries(
             player.position,

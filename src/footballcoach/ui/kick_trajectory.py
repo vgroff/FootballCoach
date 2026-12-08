@@ -30,6 +30,7 @@ from footballcoach.engine.kicking import (
     max_kick_speed_mps,
     running_power_multiplier,
     running_direction_precision_multiplier,
+    spin_cost_factors,
 )
 from footballcoach.entities.ball import Ball
 from footballcoach.mathutils import Vector3
@@ -47,19 +48,23 @@ def compute_speed_mps(
     player_top_speed_mps: float = 0.0,
     aim_dir_x: float = 1.0,
     aim_dir_y: float = 0.0,
+    spin: Vector3 = Vector3.zero(),
+    kick_precision: float = 0.5,
 ) -> float:
-    """Launch speed accounting for running direction bonus/penalty.
+    """Launch speed accounting for running direction bonus/penalty and spin.
 
     Mirrors the engine's kick_ball logic: sprinting toward the aim direction
     adds up to running_power_coefficient extra speed; running against it reduces
-    it proportionally.
+    it proportionally. Spin costs pace via the engine's own spin_cost_factors
+    (single source); zero spin costs nothing.
     """
     params = KickingParams.from_config()
     aim_dir = Vector3(aim_dir_x, aim_dir_y, 0.0)
     run_mult = running_power_multiplier(
         params.running_power_coefficient, player_velocity, aim_dir, player_top_speed_mps
     )
-    return power_fraction * max_kick_speed_mps(params, kick_power_attr) * run_mult
+    _, spin_speed_mult = spin_cost_factors(params, spin, kick_precision)
+    return power_fraction * max_kick_speed_mps(params, kick_power_attr) * run_mult * spin_speed_mult
 
 
 def compute_launch_velocity(
@@ -156,17 +161,20 @@ def compute_error_sigma(
     player_velocity: Vector3 = Vector3.zero(),
     aim_dir_x: float = 1.0,
     aim_dir_y: float = 0.0,
+    spin: Vector3 = Vector3.zero(),
 ) -> float:
-    """1-sigma angular error in radians accounting for running direction penalty.
+    """1-sigma angular error in radians accounting for running direction penalty and spin.
 
     Kicking against the running direction reduces effective precision, widening
     the cone.  Mirrors running_direction_precision_multiplier in the engine.
+    Spin widens it by the engine's own spin_cost_factors (single source).
     """
     params = KickingParams.from_config()
     aim_dir = Vector3(aim_dir_x, aim_dir_y, 0.0)
     dir_precision_mult = running_direction_precision_multiplier(player_velocity, aim_dir, params)
     effective_precision = kick_precision * dir_precision_mult
-    return kick_sigma_rad(params, effective_precision, power_fraction, rng_reduction=0.0)
+    spin_sigma_mult, _ = spin_cost_factors(params, spin, kick_precision)
+    return kick_sigma_rad(params, effective_precision, power_fraction, rng_reduction=0.0) * spin_sigma_mult
 
 
 def height_to_colour(
