@@ -54,7 +54,7 @@ def test_roles_swap_after_a_pass():
         m.step()
     if m.ball.possessed_by == "attacker_2":
         assert b_ai.last_decision in ("carry", "shoot") or b_ai.last_decision.startswith("pass->")
-    assert a_ai.last_decision in ("hold", "run", "run_end", "chase", "restricted", "receive", "")
+    assert a_ai.last_decision in ("hold", "creep", "run", "run_end", "chase", "restricted", "receive", "")
 
 
 @pytest.mark.parametrize("seed", range(40))

@@ -1258,10 +1258,17 @@ class RulesAttackerAI(_RulesBasedAI):
                 y = carrier.position.y + (sep if y >= carrier.position.y else -sep)
             lim = float(sup["lane_max_abs_y_m"])
             y = max(-lim, min(lim, y))
-            x = self._line_x(player, match) - sign * float(sup["hold_behind_line_m"])
+            # Timing: hang back hold_behind_line_m while the carrier settles,
+            # then (once the team has had the ball creep_start_s) creep up to
+            # creep_behind_line_m behind the line -- moving toward goal, still
+            # onside, when the pass comes.
+            start = self._team_poss_start_s if self._team_poss_start_s is not None else match.time_s
+            creeping = match.time_s - start >= float(sup["creep_start_s"])
+            behind = float(sup["creep_behind_line_m"] if creeping else sup["hold_behind_line_m"])
+            x = self._line_x(player, match) - sign * behind
             far = abs(player.position.x - x) > float(sup["hold_sprint_if_off_by_m"])
             self._move(player, Vector3(x, y, 0.0), sprint=far, arrival=0.0)
-            self.last_decision = "hold"
+            self.last_decision = "creep" if creeping else "hold"
             return
         if self._running and beyond > 0.0:
             self._running = False  # ran offside without a pass: drop back
