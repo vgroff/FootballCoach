@@ -174,6 +174,41 @@ slow; the UI 2v2 already inflates them with `pass_power_multiplier` 1.5.
 - All probe results go to the user before any refit or PPO (user,
   2026-12-08).
 
+### Probe results 2026-12-08 (P1-P3, 400 seeds/arm, run82 ckpt301 deterministic, rules keeper)
+
+| arm | goal % | offside % | B receives |
+|---|---|---|---|
+| 1v2 all rules | 8.0 +- 1.4 | - | - |
+| 1v2 neural A | 86.2 +- 1.7 | - | - |
+| P3a rules A passes | 12.0 +- 1.6 | 0 | 75 |
+| P3b A shoots at once | 4.5 +- 1.0 | 0 | 4 |
+| P3c A carries + shoots | 7.8 +- 1.3 | 0 | 2 |
+| P3d neural A, rules B | 85.0 +- 1.8 | 0 | 0 (never passes) |
+| P2 rules A, neural B | 15.2 +- 1.8 | 1.0 | 60 |
+| both attackers neural | 77.8 +- 2.1 | 7.5 | 30 |
+| P1 neural def vs rules att | 13.2 +- 1.7 | 0 | 103 |
+| P1 neural def vs neural att | 69.8 +- 2.3 | 7.2 | 31 |
+
+Readings: passing pays for the rules attacker (12.0 vs 7.8 / 4.5, mostly
+inside 28 m); against rules defence the neural attacker scores 85% solo and
+never passes (no incentive -- it must come from neural defence); a zero-shot
+neural B hurts (offside 7.5%); the neural defender beats the rules one
+against neural attackers (69.8 vs 77.8 conceded), about even against rules
+attackers.
+
+Decisions (user, 2026-12-08):
+- **Drop the rules defender from 2v2 episodes** (P1, per the user's rule).
+- **Distill labels:** the current network stays the teacher for every
+  ON-BALL row (the rules attacker scores 12% where the network scores 85%:
+  its on-ball labels would be a regression); rules labels only for the
+  OFF-BALL attacker (support runs, staying onside), where zero-shot B fails.
+  Passing itself is left to PPO against neural defence.
+- Next probe P4 (running): against neural defender + keeper, setup variants
+  (weaker A / stronger B tiers, strong defender, defender starting closer
+  to A, all three) -- does a passing pair beat the solo neural attacker
+  anywhere? `attribute_tiers["attacker_2"]` added (falls back to
+  "attacker").
+
 ## 7. Evals (new specs, the existing ones unchanged)
 
 For B episodes (`second_attacker_prob` 1.0 in the spec):

@@ -1170,7 +1170,9 @@ def _place_support_attacker(
     y = max(-pitch.half_width + 1.0, min(pitch.half_width - 1.0, y))
 
     attr_rng = random.Random(rng.random())
-    tiers = (attribute_tiers or {}).get("attacker")
+    # His own tier list when given (attribute_tiers["attacker_2"], e.g. a
+    # stronger runner than the carrier), else the attacker's.
+    tiers = (attribute_tiers or {}).get(player_id) or (attribute_tiers or {}).get("attacker")
     if tiers:
         from footballcoach.generation.attributes import generate_attributes
         attrs = generate_attributes(tier=tiers[attr_rng.randrange(len(tiers))], rng=random.Random(attr_rng.random()))

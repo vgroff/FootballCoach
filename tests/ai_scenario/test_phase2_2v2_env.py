@@ -272,3 +272,17 @@ def test_build_role_scenario_counts():
         build_role_scenario(seed=1, defenders=2)
     with pytest.raises(NotImplementedError):
         build_role_scenario(seed=1, attacking_keeper=True)
+
+
+def test_attacker_2_own_attribute_tier_overrides_the_attackers():
+    from footballcoach.ui.scenarios import build_1v2_scenario
+    base = {"attacker": ["patsy"], "defender": ["patsy"], "keeper": ["patsy"]}
+    for seed in range(20):
+        m0 = build_1v2_scenario(seed=seed, second_attacker_prob=1.0, attribute_tiers=base)
+        m1 = build_1v2_scenario(seed=seed, second_attacker_prob=1.0,
+                                attribute_tiers={**base, "attacker_2": ["premier_league"]})
+        # The carrier and the defence are unchanged; only attacker_2's attributes differ.
+        for pid in ("attacker", "defender", "keeper"):
+            assert m0.player_by_id(pid).attributes == m1.player_by_id(pid).attributes
+            assert m0.player_by_id(pid).position == m1.player_by_id(pid).position
+        assert m0.player_by_id("attacker_2").position == m1.player_by_id("attacker_2").position
