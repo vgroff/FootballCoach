@@ -341,9 +341,23 @@ def _slice(data: dict, idx: torch.Tensor, device) -> dict:
     }
 
 
+def report_rows(rows: torch.Tensor, max_rows: int, seed: int = 0) -> torch.Tensor:
+    """At most ``max_rows`` of ``rows`` for a report: all of them when they
+    fit, else a seeded random sample (kept in rollout order). Replaces taking
+    the FIRST max_rows in rollout order (2026-12-08), which scored a biased
+    subset (early episodes / the first workers' tracks: fit rows read 0.98 vs
+    held-out 1.14 on the same network). The fixed seed picks the same rows
+    for the same data, so before / after / reference reports stay paired."""
+    if len(rows) <= max_rows:
+        return rows
+    g = torch.Generator().manual_seed(seed)
+    pick = torch.randperm(len(rows), generator=g)[:max_rows]
+    return rows[pick.sort().values]
+
+
 def group_report(trainer, data: dict, batch_size: int, max_rows: int = 40000, nets: Optional[tuple] = None) -> dict:
     """{(phase of the row, "real"/"cf"): {"kl", "agree": {...}}} on up to
-    ``max_rows`` rows per group, no grad. ``nets``: score that (decision,
+    ``max_rows`` rows per group (a seeded random sample, see report_rows), no grad. ``nets``: score that (decision,
     execution) pair instead of the live student, at the live student's spreads."""
     from footballcoach.ai.ppo.distill import phase_row_mask
     from footballcoach.ai.ppo.ppo_update import _DISTILL_AGREE_KEYS, _distill_agreement
@@ -354,7 +368,7 @@ def group_report(trainer, data: dict, batch_size: int, max_rows: int = 40000, ne
             rows = torch.nonzero((data["target_phase"] == pid) & (data["is_cf"] == cf) & (data["kl_w"] > 0)).squeeze(-1)
             if len(rows) == 0:
                 continue
-            rows = rows[:max_rows]
+            rows = report_rows(rows, max_rows)
             kls, agrees, n = [], [], 0
             heads: dict[str, float] = {}
             with torch.no_grad():
@@ -429,7 +443,7 @@ def bc_report(trainer, data: dict, batch_size: int, smoothing: float, max_rows: 
     role_bc_loss) over (up to max_rows of) the BC-taught rows, no grad.
     Weighted by each row's role_bc coefficient (the value trained on), or
     with ``unweighted`` the plain per-row loss (every taught row weight 1)."""
-    rows = torch.nonzero(data["bc_w"] > 0).squeeze(-1)[:max_rows]
+    rows = report_rows(torch.nonzero(data["bc_w"] > 0).squeeze(-1), max_rows)
     if len(rows) == 0:
         return float("nan")
     tot, n = 0.0, 0

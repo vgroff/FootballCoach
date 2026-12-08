@@ -112,6 +112,12 @@ working-tree modification, not in any commit. Flagging this explicitly per
 the task's instructions: do not assume it's landed just because the code
 looks fixed; check `git log`/`git status` again before relying on it.
 
+**FIXED 2026-12-08:** both counters are now saved in every checkpoint
+(`rollouts_since_ppg_interleave`, `nn_snapshot_rollout_count`) and restored by
+`load_checkpoint()` (`ppo/checkpoint_io.py`, `_CADENCE_COUNTER_KEYS`); old
+checkpoints without the keys keep the constructor value 0. Tests:
+`tests/ai_scenario/test_checkpoint_resume_numbering.py::TestCadenceCountersRestore`.
+
 **Same class of bug, lower severity, found while checking for siblings**:
 two more per-process counters in the same file are *also* never
 round-tripped through the checkpoint dict and never restored in
@@ -278,7 +284,7 @@ before trusting it, not just re-enabling it.
 |---|------|---------|----|----|
 | 1 | pass/tackle/mark target logits not permutation-invariant | `models/decision_network.py:130-132` | Silent policy bias the moment 2+ valid targets exist | Medium (reuse `ValueAiTypeSideChannel` pattern) |
 | 2 | `load_checkpoint()` didn't restore `_checkpoint_count` | `ppo/ppo_trainer.py:~11630` | High (silent checkpoint overwrite) if hit, but **fixed, uncommitted** | Done, needs commit |
-| 2b | PPG-interleave/snapshot cadence counters not checkpointed | `ppo/ppo_trainer.py:1597,1852` | Low (cadence timer resets, no data loss) | Low |
+| 2b | PPG-interleave/snapshot cadence counters not checkpointed | `ppo/checkpoint_io.py` | **Fixed 2026-12-08** | Done |
 | 3 | BC dataset recording hardcoded to 2 players | `ai/ppo/bc.py`, `record_demonstrations.py` | N/A until 2v2+ demo recording attempted | Medium, already scoped in knowledge.md |
 | 4 | No curriculum phase wired to any multi-player scenario | `curriculum/phases.py` | N/A (nothing broken, just not built) | Medium — scenario builders already exist |
 | 5 | Box-terminal detection treats any non-trainee carrier as "opponent" | `ai/env/outcome.py:132-140` | Would silently mis-score a 2v2+ trial the first time a teammate (not opponent) touches the ball in the trainee's own box | Low (one extra team check) |

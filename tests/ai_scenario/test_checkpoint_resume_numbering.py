@@ -159,3 +159,47 @@ class TestCheckpointCountRestore:
         resumed._save_checkpoint(step=60000)
         assert (new_dir / "checkpoint1.pt").exists()
         assert not (new_dir / "checkpoint600.pt").exists()
+
+
+class TestCadenceCountersRestore:
+    """The PPG-interleave and neural-snapshot cadence timers survive a
+    resume (readiness doc item 2b, 2026-12-08); old checkpoints without the
+    keys keep the constructor value."""
+
+    def test_counters_round_trip(self, tmp_path):
+        trainer = PPOTrainer.from_config(checkpoint_dir=tmp_path)
+        trainer._rollouts_since_ppg_interleave = 7
+        trainer._nn_snapshot_rollout_count = 13
+        trainer._save_checkpoint(step=100)
+
+        resumed = PPOTrainer.from_config(checkpoint_dir=tmp_path)
+        assert resumed._rollouts_since_ppg_interleave == 0
+        assert resumed._nn_snapshot_rollout_count == 0
+        resumed.load_checkpoint(tmp_path / "checkpoint1.pt")
+        assert resumed._rollouts_since_ppg_interleave == 7
+        assert resumed._nn_snapshot_rollout_count == 13
+
+    def test_save_checkpoint_to_round_trip(self, tmp_path):
+        trainer = PPOTrainer.from_config(checkpoint_dir=tmp_path / "a")
+        trainer._rollouts_since_ppg_interleave = 3
+        trainer._nn_snapshot_rollout_count = 5
+        trainer._save_checkpoint_to(tmp_path / "snap.pt")
+
+        resumed = PPOTrainer.from_config(checkpoint_dir=tmp_path / "b")
+        resumed.load_checkpoint(tmp_path / "snap.pt")
+        assert resumed._rollouts_since_ppg_interleave == 3
+        assert resumed._nn_snapshot_rollout_count == 5
+
+    def test_old_checkpoint_without_keys_keeps_defaults(self, tmp_path):
+        trainer = PPOTrainer.from_config(checkpoint_dir=tmp_path)
+        trainer._save_checkpoint(step=100)
+        path = tmp_path / "checkpoint1.pt"
+        ckpt = torch.load(path, map_location="cpu", weights_only=False)
+        ckpt.pop("rollouts_since_ppg_interleave")
+        ckpt.pop("nn_snapshot_rollout_count")
+        torch.save(ckpt, path)
+
+        resumed = PPOTrainer.from_config(checkpoint_dir=tmp_path)
+        resumed.load_checkpoint(path)
+        assert resumed._rollouts_since_ppg_interleave == 0
+        assert resumed._nn_snapshot_rollout_count == 0

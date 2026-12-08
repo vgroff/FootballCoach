@@ -172,6 +172,28 @@ class CheckpointIOMixin:
         self._log_file_handler = handler
         log.info(f"Logging to {log_path}")
 
+    # In-memory cadence timers that a resume must not reset (readiness doc
+    # item 2b, fixed 2026-12-08): the interleaved-PPG-burst timer (ppg.py)
+    # and the neural-opponent-snapshot eval timer (trainer_eval.py). Unlike
+    # checkpoint{N}.pt numbering (driven by the files on disk, see
+    # load_checkpoint), these are just "rollouts since the last event", so
+    # carrying the saved value over is right for a resume and harmless for a
+    # fresh run dir (it only shifts when the next event fires).
+    _CADENCE_COUNTER_KEYS = {
+        "rollouts_since_ppg_interleave": "_rollouts_since_ppg_interleave",
+        "nn_snapshot_rollout_count": "_nn_snapshot_rollout_count",
+    }
+
+    def _cadence_counters_state(self) -> dict:
+        return {k: int(getattr(self, attr, 0)) for k, attr in self._CADENCE_COUNTER_KEYS.items()}
+
+    def _restore_cadence_counters(self, ckpt: dict) -> None:
+        """Absent key = checkpoint saved before 2026-12-08: keep the current
+        (constructor) value, i.e. the old behaviour."""
+        for k, attr in self._CADENCE_COUNTER_KEYS.items():
+            if k in ckpt:
+                setattr(self, attr, int(ckpt[k]))
+
     def _save_checkpoint(self, step: int) -> None:
         if self.checkpoint_dir is None:
             return
@@ -187,6 +209,7 @@ class CheckpointIOMixin:
             "true_time_input_ready": bool(getattr(self, "true_time_input_ready", True)),
             "optimizer": self.optimizer.state_dict(),
         }
+        ckpt.update(self._cadence_counters_state())
         if self.value_net is not None:
             ckpt["value_net"] = self.value_net.state_dict()
             ckpt["value_net_optimizer"] = self.value_net_optimizer.state_dict()
@@ -226,6 +249,7 @@ class CheckpointIOMixin:
         }
         if self.optimizer is not None:
             ckpt["optimizer"] = self.optimizer.state_dict()
+        ckpt.update(self._cadence_counters_state())
         if self.value_net is not None:
             ckpt["value_net"] = self.value_net.state_dict()
             if self.value_net_optimizer is not None:
@@ -316,6 +340,7 @@ class CheckpointIOMixin:
         # Absent = trained on the old time-remaining input (see
         # ai/ppo/time_input_remap.py).
         self.true_time_input_ready = bool(ckpt.get("true_time_input_ready", False))
+        self._restore_cadence_counters(ckpt)
         # checkpoint{N}.pt / training_log{N}.txt numbering is driven ENTIRELY by
         # what's physically on disk in THIS checkpoint_dir -- never by the loaded
         # checkpoint's own embedded "checkpoint_count" field. Two real incidents
