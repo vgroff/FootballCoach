@@ -23,6 +23,7 @@ Classes:
 """
 from __future__ import annotations
 
+import dataclasses
 import math
 import random
 
@@ -31,6 +32,7 @@ from footballcoach.entities.player import Player, PlayerAI, PlayerState, Team
 from footballcoach.engine.match import Match
 from footballcoach.engine.movement import effective_acceleration, effective_top_speed, sprint_eta
 from footballcoach.mathutils import Vector3
+from footballcoach.mathutils.tolerances import GEOM_ZERO_EPS
 from footballcoach.orders import (
     GetPossessionOrder,
     MoveOrder,
@@ -914,6 +916,315 @@ class BallReceiverThenShootAI(PlayerAI):
                     self._switched_to_gp = True
                     match._log_info(f"[AI] {player.player_id}: GetPossession (ball nearby)")
         self._carrier_ai.act(player, match, trial_tick)
+
+
+def _rules_attacker_cfg() -> dict:
+    return require_section(load_orders_config(), "rules_attacker", "orders.json")
+
+
+class RulesAttackerAI(_RulesBasedAI):
+    """One rules AI for EVERY attacker, on or off the ball, any number of
+    attackers (agent_plans/phase2_2v2_plan.md section 3). Roles swap freely:
+    whoever has the ball runs the on-ball logic, everyone else the off-ball
+    logic, decided afresh every decision tick.
+
+    On the ball: carry toward goal (BallCarrierAttackerAI's carry-then-shoot
+    rules, delegated); shoot at once inside ``shoot_now_goal_dist_m``; after
+    ``min_carry_s``, pass a through ball (PassOrder.through_ball,
+    engine/through_ball.py) to the teammate with the best chance when it beats
+    the carrier's own by ``pass_advantage_m`` (``pass_advantage_urgent_m``
+    when the receiver is about to run offside), the receiver is onside
+    (engine/offside.py's line, single source) and no opponent can get to the
+    ball first.
+
+    Off the ball (a teammate has it): hold just onside of the line, then run
+    in behind on a lane away from the carrier (a sprinting MoveOrder with no
+    arrival speed, so the through-ball planner predicts the run and its
+    braking overrun); drop back if offside. Loose ball: a teammate's pass is
+    received inside ``receive_radius_m`` (as PassReceiverAI); any other loose
+    ball is chased by the closest attacker. A RESTRICTED player (offside at a
+    teammate's touch) never goes for the ball: he moves back onside.
+    Opponent has the ball: the closest attacker presses.
+
+    Deterministic: no rng draws of its own (shooting uses
+    choose_shot_target's existing draw, as BallCarrierAttackerAI). All
+    thresholds in orders.json "rules_attacker"; ``through_ball`` overrides
+    that section's ThroughBallParams (the UI 2v2 menu)."""
+
+    def __init__(self, through_ball=None, decision_interval_ticks: int | None = None) -> None:
+        super().__init__(decision_interval_ticks=decision_interval_ticks)
+        from footballcoach.engine.through_ball import ThroughBallParams
+        self.cfg = _rules_attacker_cfg()
+        tb = self.cfg["through_ball"]
+        self.through_ball = through_ball or ThroughBallParams(
+            arrival_speed_mps=float(tb["arrival_speed_mps"]), lead_scale=float(tb["lead_scale"]),
+            max_lead_s=float(tb["max_lead_s"]), pitch_margin_m=float(tb["pitch_margin_m"]),
+        )
+        self._carrier_ai = BallCarrierAttackerAI(power_fraction=float(self.cfg["shot_power_fraction"]))
+        self._carry_start_s: float | None = None
+        self._team_poss_start_s: float | None = None
+        self._last_carrier_id: str | None = None
+        self._running = False
+        # Diagnostics (tests / the rules-vs-rules check): the last decision taken.
+        self.last_decision: str = ""
+
+    # --- geometry helpers ---------------------------------------------------
+    @staticmethod
+    def _sign(player: Player) -> int:
+        return 1 if player.team == Team.LEFT else -1
+
+    @staticmethod
+    def _goal_centre(player: Player, match: Match) -> Vector3:
+        return match.pitch.right_goal_centre if player.team == Team.LEFT else match.pitch.left_goal_centre
+
+    def _line_x(self, player: Player, match: Match) -> float:
+        from footballcoach.engine.offside import offside_line_x
+        return offside_line_x(match.players, player.team, match.ball.position.x, match.pitch.half_length)
+
+    def _beyond_line(self, p: Player, match: Match) -> float:
+        from footballcoach.engine.offside import offside_line_distance
+        return offside_line_distance(p, match.players, match.ball.position.x, match.pitch.half_length)
+
+    def _chance(self, pos: Vector3, player: Player, match: Match) -> float:
+        """q(pos) = -distance to goal + space_weight * min(nearest outfield opponent, cap)."""
+        goal = self._goal_centre(player, match)
+        cap = float(self.cfg["space_cap_m"])
+        opp = [o for o in match.players if o.team != player.team and not o.is_goalkeeper
+               and o.state == PlayerState.ACTIVE]
+        space = min((o.position.xy().distance_to(pos.xy()) for o in opp), default=cap)
+        return -pos.xy().distance_to(goal.xy()) + float(self.cfg["space_weight"]) * min(space, cap)
+
+    @staticmethod
+    def _sprint_eta(p: Player, dist: float, match: Match) -> float:
+        mp = match.movement_params
+        top = effective_top_speed(mp, p.attributes.top_speed, p.stamina, has_ball=False,
+                                  is_goalkeeper=p.is_goalkeeper)
+        acc = effective_acceleration(mp, p.attributes.acceleration, p.stamina, p.is_goalkeeper)
+        return sprint_eta(dist, p.speed_mps, top, acc)
+
+    # --- on the ball ----------------------------------------------------------
+    def _pass_is_safe(self, passer: Player, plan, match: Match) -> bool:
+        margin = float(self.cfg["opponent_eta_margin_s"])
+        clearance = float(self.cfg["lane_clearance_m"])
+        a = passer.position.xy()
+        b = plan.aim_point.xy()
+        abx, aby = b.x - a.x, b.y - a.y
+        ab_len2 = abx * abx + aby * aby
+        for o in match.players:
+            if o.team == passer.team or o.state != PlayerState.ACTIVE:
+                continue
+            if self._sprint_eta(o, o.position.xy().distance_to(b), match) < plan.travel_time_s - margin:
+                return False
+            if ab_len2 > GEOM_ZERO_EPS:
+                ox, oy = o.position.x - a.x, o.position.y - a.y
+                u = max(0.0, min(1.0, (ox * abx + oy * aby) / ab_len2))
+                cx, cy = a.x + abx * u, a.y + aby * u
+                perp = math.hypot(o.position.x - cx, o.position.y - cy)
+                if 0.0 < u < 1.0 and perp <= clearance:
+                    return False  # standing in the lane (e.g. right beside the passer)
+                gap = max(0.0, perp - clearance)
+                if self._sprint_eta(o, gap, match) < plan.travel_time_s * u - margin:
+                    return False
+        return True
+
+    def _best_pass(self, player: Player, match: Match):
+        """(PassOrder, advantage) for the best safe, onside teammate, or None."""
+        cfg = self.cfg
+        own_q = self._chance(player.position, player, match)
+        sign = self._sign(player)
+        onside_margin = float(cfg["onside_margin_m"])
+        best = None
+        for mate in match.players:
+            if (mate.team != player.team or mate.player_id == player.player_id or mate.is_goalkeeper
+                    or mate.state != PlayerState.ACTIVE):
+                continue
+            beyond = self._beyond_line(mate, match)
+            if beyond > -onside_margin:
+                continue  # offside (or too close to it) at the moment of the pass
+            urgent = beyond + sign * mate.velocity.x * float(cfg["urgency_lookahead_s"]) > -onside_margin
+            need = float(cfg["pass_advantage_urgent_m"] if urgent else cfg["pass_advantage_m"])
+            # The planner's meeting point for each travel-time cap (shorter =
+            # earlier on the run); keep the safe one with the best chance.
+            arrivals = [self.through_ball.arrival_speed_mps] + [
+                float(a) for a in cfg["extra_arrival_speeds_mps"] if float(a) != self.through_ball.arrival_speed_mps]
+            for lead_s, arrival in ((l, a) for a in arrivals for l in cfg["max_lead_candidates_s"]):
+                tb = dataclasses.replace(self.through_ball, arrival_speed_mps=arrival,
+                                         max_lead_s=min(float(lead_s), self.through_ball.max_lead_s))
+                order = PassOrder(target_position=mate.position, target_player_id=mate.player_id, through_ball=tb)
+                plan = order._through_ball_plan(player, match)
+                if (plan is None or plan.arrival_speed_mps > float(cfg["max_arrival_speed_mps"])
+                        or not self._pass_is_safe(player, plan, match)):
+                    continue
+                adv = self._chance(plan.aim_point, player, match) - own_q
+                if adv >= need and (best is None or adv > best[1]):
+                    best = (order, adv)
+        return best
+
+    def _on_ball(self, player: Player, match: Match, trial_tick: int) -> None:
+        if self._carry_start_s is None:
+            self._carry_start_s = match.time_s
+        order = player.current_order
+        if isinstance(order, (ShootOrder, PassOrder)):
+            return
+        if match.time_s - self._carry_start_s >= float(self.cfg["min_carry_s"]):
+            best = self._best_pass(player, match)
+            if best is not None:
+                player.current_order = best[0]
+                self.last_decision = f"pass->{best[0].target_player_id}"
+                match._log_info(
+                    f"[AI] {player.player_id}: through ball to {best[0].target_player_id} (adv {best[1]:.1f})")
+                return
+        goal = self._goal_centre(player, match)
+        goal_dist = player.position.xy().distance_to(goal.xy())
+        if goal_dist <= float(self.cfg["shoot_now_goal_dist_m"]):
+            player.current_order = ShootOrder(
+                aim_point=self._carrier_ai.resolve_aim_point(player, match),
+                power_fraction=self._carrier_ai.power_fraction, compensate_for_run=False,
+            )
+            self.last_decision = "shoot"
+            return
+        if not isinstance(order, MoveOrder):
+            keep = float(self.cfg["carry_target_goal_dist_m"])
+            frac = max(0.0, (goal_dist - keep) / max(goal_dist, GEOM_ZERO_EPS))
+            target = Vector3(player.position.x + (goal.x - player.position.x) * frac,
+                             player.position.y + (goal.y - player.position.y) * frac, 0.0)
+            player.current_order = MoveOrder(target_position=target, sprint=True)
+            self.last_decision = "carry"
+        # BallCarrierAttackerAI's shoot-on-arrival / stall / overtake rules.
+        self._carrier_ai.decide(player, match, trial_tick)
+        if isinstance(player.current_order, ShootOrder):
+            self.last_decision = "shoot"
+
+    # --- off the ball -----------------------------------------------------------
+    def _closest_attacker_to_ball(self, player: Player, match: Match) -> bool:
+        ball = match.ball.position.xy()
+        mates = [p for p in match.players if p.team == player.team and not p.is_goalkeeper
+                 and p.state == PlayerState.ACTIVE and not match.offside_state.is_restricted(p.player_id)]
+        if not mates:
+            return False
+        best = min(mates, key=lambda p: (p.position.xy().distance_to(ball), p.player_id))
+        return best.player_id == player.player_id
+
+    @staticmethod
+    def _move(player: Player, target: Vector3, sprint: bool, arrival: float | None) -> None:
+        cur = player.current_order
+        if (isinstance(cur, MoveOrder) and cur.sprint == sprint and cur.max_speed_on_arrival_mps == arrival
+                and cur.target_position.xy().distance_to(target.xy()) < 0.5):
+            return  # the same order: keep its progress state
+        player.current_order = MoveOrder(target_position=target, sprint=sprint, max_speed_on_arrival_mps=arrival)
+
+    def _drop_onside(self, player: Player, match: Match) -> None:
+        x = self._line_x(player, match) - self._sign(player) * float(self.cfg["support"]["hold_behind_line_m"])
+        self._move(player, Vector3(x, player.position.y, 0.0), sprint=True, arrival=0.0)
+
+    def _support(self, player: Player, carrier: Player, match: Match) -> None:
+        sup = self.cfg["support"]
+        sign = self._sign(player)
+        beyond = self._beyond_line(player, match)
+        if self._running and beyond > 0.0:
+            self._running = False  # ran offside without a pass: drop back
+        if not self._running and beyond <= -float(sup["restart_run_onside_margin_m"]):
+            start = self._team_poss_start_s if self._team_poss_start_s is not None else match.time_s
+            carrier_goal = carrier.position.xy().distance_to(self._goal_centre(player, match).xy())
+            if (match.time_s - start >= float(sup["run_trigger_possession_s"])
+                    or carrier_goal <= float(sup["run_trigger_goal_dist_m"])):
+                self._running = True
+        # Lane: own y, kept away from the carrier, clamped.
+        sep = float(sup["lane_min_sep_from_carrier_m"])
+        y = player.position.y
+        if abs(y - carrier.position.y) < sep:
+            y = carrier.position.y + (sep if y >= carrier.position.y else -sep)
+        lim = float(sup["lane_max_abs_y_m"])
+        y = max(-lim, min(lim, y))
+        if self._running:
+            x = sign * match.pitch.half_length - sign * float(sup["run_end_goal_dist_m"])
+            if sign * (player.position.x - x) >= -float(sup["run_end_reached_m"]):
+                # Run done (reached or overrunning its end): pull up there,
+                # rather than turning back to the point.
+                if not (isinstance(player.current_order, MoveOrder)
+                        and player.current_order.max_speed_on_arrival_mps == 0.0):
+                    player.current_order = MoveOrder(target_position=player.position, sprint=True,
+                                                     max_speed_on_arrival_mps=0.0)
+                self.last_decision = "run_end"
+                return
+            self._move(player, Vector3(x, y, 0.0), sprint=True, arrival=None)
+            self.last_decision = "run"
+        else:
+            x = self._line_x(player, match) - sign * float(sup["hold_behind_line_m"])
+            self._move(player, Vector3(x, y, 0.0), sprint=False, arrival=0.0)
+            self.last_decision = "hold"
+
+    def _track_possession(self, player: Player, carrier: Player | None, match: Match) -> None:
+        """Team-possession clock for the run trigger; resets the run when the
+        other team gets the ball."""
+        if carrier is None:
+            return
+        prev = match.player_by_id_or_none(self._last_carrier_id) if self._last_carrier_id else None
+        if carrier.team == player.team:
+            if prev is None or prev.team != player.team:
+                self._team_poss_start_s = match.time_s
+        else:
+            self._team_poss_start_s = None
+            self._running = False
+        self._last_carrier_id = carrier.player_id
+
+    def decide(self, player: Player, match: Match, trial_tick: int) -> None:
+        ball = match.ball
+        carrier = match.player_by_id_or_none(ball.possessed_by) if ball.possessed_by else None
+        self._track_possession(player, carrier, match)
+
+        if carrier is not None and carrier.player_id == player.player_id:
+            self._on_ball(player, match, trial_tick)
+            return
+        self._carry_start_s = None
+        self._carrier_ai._prev_dist_to_target = None
+
+        if match.offside_state.is_restricted(player.player_id):
+            self._running = False
+            self._drop_onside(player, match)
+            self.last_decision = "restricted"
+            return
+
+        if carrier is not None and carrier.team == player.team:
+            self._support(player, carrier, match)
+            return
+
+        if carrier is not None:  # an opponent has it: the closest attacker presses
+            if self._closest_attacker_to_ball(player, match):
+                if not isinstance(player.current_order, GetPossessionOrder):
+                    player.current_order = GetPossessionOrder(sprint=True)
+                self.last_decision = "press"
+            elif player.current_order is None:
+                player.current_order = StopOrder()
+            return
+
+        # Loose ball.
+        if isinstance(player.current_order, GetPossessionOrder):
+            return
+        last_id = ball.last_touched_by_player_id
+        last = match.player_by_id_or_none(last_id) if last_id else None
+        if last is not None and last.player_id == player.player_id:
+            # My own kick: chase it again only once it has slowed and I'm the closest.
+            if (ball.velocity.length() < float(self.cfg["loose_chase_speed_mps"])
+                    and self._closest_attacker_to_ball(player, match)):
+                player.current_order = GetPossessionOrder(sprint=True)
+                self.last_decision = "chase"
+            elif player.current_order is None:
+                player.current_order = StopOrder()
+            return
+        if last is not None and last.team == player.team:
+            # A teammate's pass in flight: keep the run, receive once it is close.
+            if ball.position.xy().distance_to(player.position.xy()) <= float(self.cfg["receive_radius_m"]):
+                player.current_order = GetPossessionOrder(sprint=True)
+                self.last_decision = "receive"
+            elif player.current_order is None:
+                player.current_order = StopOrder()
+            return
+        if self._closest_attacker_to_ball(player, match):
+            player.current_order = GetPossessionOrder(sprint=True)
+            self.last_decision = "chase"
+        elif player.current_order is None:
+            player.current_order = StopOrder()
 
 
 class SprintWaypointAI(_RulesBasedAI):

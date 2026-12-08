@@ -129,3 +129,14 @@ def test_2v2_carry_then_through_ball_reaches_b():
                 received += 1
                 break
     assert received >= 8
+
+
+def test_receiver_past_his_target_is_planned_along_his_velocity():
+    # He is moving AWAY from his target (overrunning it): the run is his
+    # braking along his velocity, never back toward the target point.
+    target = Vector3(10.0, 5.0, 0.0)
+    plan = _plan(Vector3(0.0, -5.0, 0.0), Vector3(11.0, 5.0, 0.0), Vector3(8.0, 0.0, 0.0),
+                 ThroughBallParams(arrival_speed_mps=4.0), receiver_target=target, receiver_brake_mps2=12.0,
+                 receiver_sprints_through=False)
+    assert plan is not None
+    assert 11.0 - 0.5 <= plan.aim_point.x <= 11.0 + 8.0 * 8.0 / (2 * 12.0) + 1e-6
