@@ -149,6 +149,22 @@ class PlayerFeatures:
     # with zeros on load (ai/ppo/checkpoint_io.pad_player_feature_columns).
     gk_dive_remaining: float = 0.0
     gk_dive_recovery: float = 0.0
+    # Offside (engine/offside.py, 2026-12-08, pre_2v2_plan.md section 2).
+    # Offside is judged at a teammate's touch, so the current positions alone
+    # cannot show it: offside_restricted = 1 while this player is restricted
+    # (Match.offside_state; touching the ball now would be called offside).
+    # offside_line_dist = signed distance beyond HIS team's current offside
+    # line (furthest forward of the second-last opponent, the ball and the
+    # halfway line, for the ball where it is now) / reference pitch half-length:
+    # > 0 = would be in an offside position if a teammate played the ball now.
+    # Both are relative to the player's own attacking direction, so they are
+    # INVARIANT under flip_x / flip_y / the canonical mirror (not listed in
+    # obs/augment.py's flip index lists). Appended last, after the keeper
+    # timers: older checkpoints get zero columns for them on load
+    # (ai/ppo/checkpoint_io.APPENDED_PLAYER_FEATURES). Not physics-encoder
+    # inputs (physics_pretrain/live_encoder_features.py reads fixed indices).
+    offside_restricted: float = 0.0
+    offside_line_dist: float = 0.0
 
     def to_array(self) -> np.ndarray:
         # vars(self).values() preserves field-declaration order (Python 3.7+ dict

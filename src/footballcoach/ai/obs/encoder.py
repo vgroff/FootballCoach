@@ -53,6 +53,7 @@ from footballcoach.ai.obs.schema import (
 )
 from footballcoach.engine.match import Match
 from footballcoach.engine.movement import SpeedMode
+from footballcoach.engine.offside import distance_beyond_line, offside_line_x
 from footballcoach.entities.player import Player, PlayerState, Team
 
 MAX_OTHER_PLAYERS: int = 21  # full 11v11 minus self
@@ -125,6 +126,12 @@ def encode_observation(
     height_norm_m = float(obs_cfg.get("height_norm_m", 3.0))
 
     self_player = _find_player(match, player_id)
+    # Each team's current offside line (engine/offside.py, single source),
+    # computed once per observation for every player's offside_line_dist.
+    offside_lines = {
+        team: offside_line_x(match.players, team, match.ball.position.x, match.pitch.half_length)
+        for team in (Team.LEFT, Team.RIGHT)
+    }
     half_len = _REF_PITCH_LENGTH_M / 2.0
     half_wid = _REF_PITCH_WIDTH_M / 2.0
     half_diag = _REF_HALF_DIAG_M
@@ -138,6 +145,7 @@ def encode_observation(
         half_wid=half_wid,
         half_diag=half_diag,
         is_self=True,
+        offside_lines=offside_lines,
     )
 
     # Collect other players (all except self), randomize slot assignment
@@ -163,6 +171,7 @@ def encode_observation(
             half_diag=half_diag,
             is_self=False,
             is_immobile=other_immobile,
+            offside_lines=offside_lines,
         )
         other_feat[slot_idx] = feat
         exists_mask[slot_idx] = 1.0
@@ -250,6 +259,7 @@ def _player_features(
     half_diag: float,
     is_self: bool,
     is_immobile: bool = False,
+    offside_lines: Optional[dict] = None,
 ) -> np.ndarray:
     """Encode one player's feature vector relative to the observer, in raw
     world/engine-frame coordinates (no canonical-frame mirroring — see
@@ -319,6 +329,14 @@ def _player_features(
     desired_speed_jog = 1.0 if speed_mode is SpeedMode.JOG else 0.0
     desired_speed_sprint = 1.0 if speed_mode is SpeedMode.SPRINT else 0.0
 
+    # Offside inputs (engine/offside.py): distance beyond this player's own
+    # team's current offside line, in metres (normalised below).
+    if offside_lines is None:
+        offside_line = offside_line_x(match.players, player.team, match.ball.position.x, match.pitch.half_length)
+    else:
+        offside_line = offside_lines[player.team]
+    offside_dist = distance_beyond_line(player.position.x, player.team, offside_line)
+
     # Keeper dive timers as fractions of their windows (0 for outfielders /
     # gating off: Player.gk_dive_* stay 0 then).
     mp = match.movement_params
@@ -369,6 +387,8 @@ def _player_features(
         desired_speed_sprint=desired_speed_sprint,
         gk_dive_remaining=gk_dive_remaining,
         gk_dive_recovery=gk_dive_recovery,
+        offside_restricted=1.0 if match.offside_state.is_restricted(player.player_id) else 0.0,
+        offside_line_dist=offside_dist / half_len,
     )
     return feat.to_array()
 

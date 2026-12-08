@@ -43,7 +43,10 @@ def pad_value_side_columns(state_dict: dict, module: torch.nn.Module, label: str
 #: PlayerFeatures fields appended after checkpoints already existed, newest
 #: last (all at the END of the PlayerFeatures block, see obs/schema.py).
 #: A checkpoint missing the last k of them gets k zero columns there.
-APPENDED_PLAYER_FEATURES: tuple[str, ...] = ("gk_dive_remaining", "gk_dive_recovery")
+APPENDED_PLAYER_FEATURES: tuple[str, ...] = (
+    "gk_dive_remaining", "gk_dive_recovery",            # 2026-11-19
+    "offside_restricted", "offside_line_dist",          # 2026-12-08 (engine/offside.py)
+)
 #: First layers reading [PlayerFeatures columns..., physics-encoder outputs...]
 #: (same list as ai/ppo/new_phase_inputs.PLAYER_INPUT_LAYERS).
 _PLAYER_INPUT_LAYER_SUFFIXES: tuple[str, ...] = ("self_mlp.0.weight", "entity_encoder.per_entity_mlp.0.weight")
@@ -51,7 +54,8 @@ _PLAYER_INPUT_LAYER_SUFFIXES: tuple[str, ...] = ("self_mlp.0.weight", "entity_en
 
 def pad_player_feature_columns(state_dict: dict, module: torch.nn.Module, label: str) -> bool:
     """In place: give a checkpoint saved before the APPENDED_PLAYER_FEATURES
-    (the keeper dive timers, 2026-11-19) their player-input columns, as ZEROS,
+    (the keeper dive timers, 2026-11-19; the offside inputs, 2026-12-08)
+    their player-input columns, as ZEROS,
     so every network computes exactly what it did: the new columns sit right
     after the old PlayerFeatures block and before the physics-encoder outputs.
     Without this the tolerant loader would skip the shape-mismatched weight

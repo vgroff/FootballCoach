@@ -2860,3 +2860,22 @@ episode for episode, under the old code (a worktree) and the new; first-decision
 values agree to ~1e-5 (float32 rounding of the wider matmul). Tests:
 tests/unit/test_gk_dive_inputs.py. Saved datasets recorded at the old width
 (demos, physics-pretrain data) would need the same padding if reused.
+
+## Offside inputs (2026-12-08)
+
+`PlayerFeatures` gained `offside_restricted` (1 while `Match.offside_state`
+restricts the player: touching the ball now would be called offside) and
+`offside_line_dist` (signed metres beyond his own team's current offside line,
+for the ball where it is now, / 52.5), both computed from `engine/offside.py`
+(single source). Offside is judged at a teammate's touch, so positions alone
+cannot show the restriction. APPENDED LAST after the keeper dive timers, so
+`PLAYER_FEATURE_DIM` 41 -> 43 and older checkpoints load with zero columns via
+`checkpoint_io.APPENDED_PLAYER_FEATURES` (same mechanism as the dive timers:
+`self_mlp.0.weight`, `entity_encoder.per_entity_mlp.0.weight` in the decision,
+execution and value nets). Relative to the player's own attacking direction,
+so invariant under every flip and the canonical mirror (not in any flip index
+list); not physics-encoder inputs (fixed `PF_*` indices). New outcome
+`"offside"` in the attack-vs-defence vocabulary, with placeholder phase-2
+reward rows (ai_config `_comment_terminal_offside_20261208`). Tests:
+tests/unit/test_offside.py, test_offside_match.py, tests/ai_unit/test_offside_obs.py,
+test_offside_counterfactual.py.
