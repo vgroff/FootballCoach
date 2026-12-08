@@ -1812,7 +1812,12 @@ class PPOUpdateMixin(PPOUpdateDiagnosticsMixin):
             if self.bc_only_continuation_coeff is not None
             else ctx.bc_coeff
         )
-        if not (ctx.has_bc and self.bc_only_continuation_epochs > 0 and bc_only_coeff > 0.0):
+        # Gated on the labels being present and this loop's OWN coefficient, not
+        # ctx.has_bc: has_bc needs one of the annealed in-epoch coefficients > 0,
+        # so a fixed bc_only_continuation_coeff used to be silently skipped once
+        # aux_coeff reached exactly 0 -- the case it exists for (fixed
+        # 2026-12-08, ai_code_analysis.md).
+        if not ("bc_labels" in ctx.batch and self.bc_only_continuation_epochs > 0 and bc_only_coeff > 0.0):
             return
         bc_only_steps = 0
         last_bc_only_loss = 0.0

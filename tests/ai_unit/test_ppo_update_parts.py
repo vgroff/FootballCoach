@@ -283,3 +283,37 @@ def test_trimmed_means_drop_the_tails():
     x = torch.tensor([-100.0] + [1.0] * 8 + [100.0])
     assert diag._trimmed_mean_p10_p90(x) == pytest.approx(1.0)
     assert math.isnan(diag._trimmed_mean_p25_p75(torch.zeros(0)))
+
+
+# ----- BC-only continuation gate (fixed 2026-12-08) ---------------------------
+
+class TestBcOnlyContinuationGate:
+    """The continuation is gated on labels being present and its own
+    coefficient, not on ctx.has_bc (which needs an annealed in-epoch BC
+    coefficient > 0, so it was False exactly when aux_coeff reached 0)."""
+
+    def _entered(self, trainer, monkeypatch, *, batch, epochs, coeff, annealed):
+        monkeypatch.setattr(trainer, "bc_only_continuation_epochs", epochs)
+        monkeypatch.setattr(trainer, "bc_only_continuation_coeff", coeff)
+        calls = []
+        real = torch.randperm
+        monkeypatch.setattr(torch, "randperm", lambda *a, **k: (calls.append(a), real(*a, **k))[1])
+        # n=0: the loop body never runs, so only the gate decision is observed.
+        ctx = SimpleNamespace(batch=batch, n=0, bc_coeff=annealed, has_bc=False, bc_coeff_table=None)
+        trainer._ppo_bc_only_continuation(ctx, _UpdateStats())
+        return bool(calls)
+
+    def test_runs_with_fixed_coeff_when_annealed_coeff_is_zero(self, trainer, monkeypatch):
+        assert self._entered(trainer, monkeypatch, batch={"bc_labels": torch.zeros(0)},
+                             epochs=1, coeff=0.7, annealed=0.0)
+
+    def test_skipped_without_labels(self, trainer, monkeypatch):
+        assert not self._entered(trainer, monkeypatch, batch={}, epochs=1, coeff=0.7, annealed=0.0)
+
+    def test_skipped_when_epochs_zero(self, trainer, monkeypatch):
+        assert not self._entered(trainer, monkeypatch, batch={"bc_labels": torch.zeros(0)},
+                                 epochs=0, coeff=0.7, annealed=0.0)
+
+    def test_skipped_when_no_fixed_coeff_and_annealed_zero(self, trainer, monkeypatch):
+        assert not self._entered(trainer, monkeypatch, batch={"bc_labels": torch.zeros(0)},
+                                 epochs=1, coeff=None, annealed=0.0)

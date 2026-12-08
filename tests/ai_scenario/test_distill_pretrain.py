@@ -311,3 +311,19 @@ def test_group_report_reference_nets_identical_copy_gives_zero_delta(trainer, tm
     assert deltas and all(abs(x) < 1e-3 for x in deltas)
     moved = dp.group_report(trainer, data, 64, nets=other)
     assert any(abs(moved[k]["kl"] - cur[k]["kl"]) > 1e-4 for k in cur)
+
+
+def test_report_rows_seeded_sample_not_first_rows():
+    """Reports score a seeded random sample of a group's rows (not the first
+    max_rows in rollout order); same seed -> same rows; all rows when they fit."""
+    rows = torch.arange(1000) * 3
+    assert torch.equal(dp.report_rows(rows, 1000), rows)
+    assert torch.equal(dp.report_rows(rows, 5000), rows)
+    a = dp.report_rows(rows, 100)
+    assert len(a) == 100 and len(set(a.tolist())) == 100
+    assert set(a.tolist()) <= set(rows.tolist())
+    assert torch.equal(a, a.sort().values)                       # kept in rollout order
+    assert not torch.equal(a, rows[:100])                         # not the first rows
+    assert int(a.max()) > int(rows[500])                          # reaches the later rows
+    assert torch.equal(dp.report_rows(rows, 100), a)              # deterministic
+    assert not torch.equal(dp.report_rows(rows, 100, seed=1), a)

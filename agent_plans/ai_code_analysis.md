@@ -28,15 +28,20 @@ as you go.
 
 ## Open
 
-- **BC-only continuation never runs once aux_coeff reaches 0 (found
-  2026-11-15, not fixed).** `bc.bc_only_continuation_coeff`'s config comment
-  says a fixed value keeps the BC-only loop going after `aux_coeff` has
-  annealed to 0, but `_ppo_update` gates that loop on `has_bc`, which requires
-  one of the annealed in-epoch coefficients to be > 0. Measured: with
-  coefficient 0.7 and valid labels, the loop runs at aux 1e-9 and is skipped
-  at aux 0.0. No effect on current runs (`bc_only_continuation_epochs` is 0).
-  Fix would gate the continuation on `"bc_labels" in batch` and its own
-  coefficient; that changes training whenever the feature is enabled.
+- **Flaky `test_val_episode_split.py::TestValEpisodeLossesTrimmed::
+  test_returned_and_finite_and_logged` (seen once under xdist, 2026-11-22;
+  investigated 2026-12-08, not reproduced, cause unknown).** The failure
+  message was not kept (only a `tail -5`). Refuted: an empty val split -- the
+  fixture's unseeded 90-step rollout gave exactly 20 complete episodes in
+  40/40 trials (2 s episodes end on time). Not reproduced in 5 single-process
+  runs, the file alone at `-n 2`, or 3 runs of the original combination
+  (`test_distill_pretrain.py` + this file, `-n 2`). Remaining hypothesis
+  (untested): order dependence through the MODULE-scoped `trainer` fixture,
+  which about ten tests in the file train further with `_ppo_update` (live-config
+  lr, minibatch 8); which of them ran first on an xdist worker varies, and an
+  over-trained net could give a non-finite trimmed loss. If it recurs, keep
+  the full failure output; a function-scoped trainer for this test would
+  remove the order dependence.
 - **`ai/physics_pretrain/` has never been reviewed.** About 9,000 lines,
   including `train_ball_dynamics.py` (4,329) and `train_player_dynamics.py`
   (2,977), added after the original review. Deferred by the user
@@ -54,6 +59,14 @@ as you go.
 ---
 
 ## Closed
+
+- **BC-only continuation gate (fixed 2026-12-08):** `_ppo_bc_only_continuation`
+  now runs when the batch has `bc_labels`, `bc_only_continuation_epochs` > 0
+  and its own coefficient (`bc_only_continuation_coeff`, else the annealed
+  `bc_coeff`) > 0, instead of requiring `has_bc` (an annealed in-epoch
+  coefficient > 0), which skipped it exactly when aux_coeff reached 0. Off by
+  default (`bc_only_continuation_epochs` 0). Tests:
+  `tests/ai_unit/test_ppo_update_parts.py::TestBcOnlyContinuationGate`.
 
 ### Structure
 - **#1 `ppo_trainer.py` god object:** split into mixin modules (see
