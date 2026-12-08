@@ -29,9 +29,13 @@ def trainer():
 
 @pytest.fixture
 def neural_phase2(monkeypatch):
-    monkeypatch.setitem(load_ai_config()["curriculum"]["phase2"], "controllers", {
+    cfg = load_ai_config()["curriculum"]["phase2"]
+    monkeypatch.setitem(cfg, "controllers", {
         "attacker": {"neural": 1}, "defender": {"neural": 1}, "goalkeeper": {"rules": 1},
     })
+    # These tests pin the 1v2's tags and tracks (no second attacker), whatever
+    # the configured second_attacker_prob (the 2v2: test_phase2_2v2_env.py).
+    monkeypatch.setitem(cfg, "scenario_kwargs", {**cfg.get("scenario_kwargs", {}), "second_attacker_prob": 0.0})
 
 
 def _group(trainer, phases, seeds=None):

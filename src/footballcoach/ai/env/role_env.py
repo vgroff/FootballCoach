@@ -74,7 +74,13 @@ class RoleScenarioEnv(ScenarioEnv):
         optional_roles: roles the built match may leave out (e.g. the
             goalkeeper under the 1v2 builder's no_keeper_prob). Each episode's
             roles are ``episode_roles``: the configured ones whose player is in
-            the match; a missing role not listed here is an error.
+            the match; a missing player whose role is not listed here (and
+            who is not in ``optional_players``) is an error.
+        optional_players: player ids the built match may leave out whatever
+            their role (e.g. the second attacker ``attacker_2`` under the 1v2
+            builder's second_attacker_prob, whose role "attacker" is required).
+        Several players may share a role (copies): each rolls his own
+        controller from the role's weights and is paid from the role's table.
         Remaining arguments are ScenarioEnv's.
     """
 
@@ -92,6 +98,7 @@ class RoleScenarioEnv(ScenarioEnv):
         phase_name: str,
         max_episode_s: float,
         optional_roles=frozenset(),
+        optional_players=frozenset(),
         **kwargs,
     ):
         if not roles:
@@ -105,6 +112,7 @@ class RoleScenarioEnv(ScenarioEnv):
                          phase=phase, secondary_player_ids=[], **kwargs)
         self.roles: dict[str, str] = dict(roles)
         self.optional_roles = frozenset(optional_roles)
+        self.optional_players = frozenset(optional_players)
         # This episode's player_id -> role: self.roles minus any optional role
         # the scenario left out (set at reset).
         self.episode_roles: dict[str, str] = dict(roles)
@@ -114,8 +122,10 @@ class RoleScenarioEnv(ScenarioEnv):
         self._classify_outcome = classify_outcome
         self._terminal_raw_outcomes = frozenset(terminal_raw_outcomes)
         self.phase_name = phase_name
-        # role -> controller, pinning those roles instead of rolling them
-        # (evals); roles not listed are still rolled.
+        # Pins instead of rolls (evals): a role key pins every player of that
+        # role; a key naming a player id that is not itself a role name (e.g.
+        # "attacker_2") pins that one player and wins over his role's pin.
+        # Players not pinned either way are still rolled.
         self.controller_overrides: dict[str, str] = {}
         # Training needs a neural trainee in every episode (the batched rollout
         # worker batches the trainee's decisions). When set, rolls with no
@@ -200,7 +210,8 @@ class RoleScenarioEnv(ScenarioEnv):
             raise ValueError(f"{self.definition.key}: an attack/defence trial must start with a player on the ball")
         self._attacking_team = carrier.team
         missing = {pid: role for pid, role in self.roles.items() if match.player_by_id_or_none(pid) is None}
-        required = {pid: role for pid, role in missing.items() if role not in self.optional_roles}
+        required = {pid: role for pid, role in missing.items()
+                    if role not in self.optional_roles and pid not in self.optional_players}
         if required:
             raise ValueError(f"{self.phase_name}: the built match has no player for roles {required}")
         self.episode_roles = {pid: role for pid, role in self.roles.items() if pid not in missing}
@@ -213,7 +224,7 @@ class RoleScenarioEnv(ScenarioEnv):
         self.trainee_player_id = neural[0] if neural else next(iter(self.episode_roles))
         self.secondary_player_ids = neural[1:]
         self.episode_tag = f"{self.phase_name}[" + ",".join(
-            f"{self.roles[pid]}={self.episode_controllers[pid]}" for pid in self.episode_roles
+            f"{label}={self.episode_controllers[pid]}" for pid, label in self._tag_labels().items()
         ) + "]"
 
         for pid in neural:
@@ -253,24 +264,47 @@ class RoleScenarioEnv(ScenarioEnv):
         self._match_logger.record_start(match)
         return self._get_obs()
 
+    def _tag_labels(self) -> dict[str, str]:
+        """player_id -> his label in the episode tag: the role for the first
+        player of each role (so a trial without extra players keeps exactly
+        the tag it always had, e.g. "attacker=neural,defender=rules,..."),
+        the player id for any further player of a role ("attacker_2=rules")."""
+        seen: set[str] = set()
+        out: dict[str, str] = {}
+        for pid, role in self.episode_roles.items():
+            out[pid] = pid if role in seen else role
+            seen.add(role)
+        return out
+
+    def _pinned_controller(self, pid: str, role: str) -> Optional[str]:
+        """The override for this player: his own player-id pin (a key that is
+        not a role name) first, then his role's."""
+        roles = set(self.roles.values())
+        if pid not in roles and pid in self.controller_overrides:
+            return self.controller_overrides[pid]
+        return self.controller_overrides.get(role)
+
     def _roll_controllers(self, rng: random.Random) -> dict[str, str]:
         """player_id -> controller for one episode (overrides pinned, the rest
         rolled), redrawn while require_neural_player is set and nothing is
         neural."""
-        for role, ctrl in self.controller_overrides.items():
+        known = set(self.roles.values()) | set(self.roles)
+        for key, ctrl in self.controller_overrides.items():
             if ctrl not in CONTROLLERS:
-                raise ValueError(f"controller override {ctrl!r} for role {role!r}; known: {CONTROLLERS}")
+                raise ValueError(f"controller override {ctrl!r} for {key!r}; known: {CONTROLLERS}")
+            if key not in known:
+                raise ValueError(f"controller override for {key!r}: neither a role nor a player id of {self.phase_name}")
 
-        def _can_be_neural(role: str) -> bool:
-            pinned = self.controller_overrides.get(role)
+        def _can_be_neural(pid: str, role: str) -> bool:
+            pinned = self._pinned_controller(pid, role)
             return pinned == "neural" if pinned is not None else float(self.controller_weights[role].get("neural", 0)) > 0
 
-        if self.require_neural_player and not any(_can_be_neural(r) for r in self.episode_roles.values()):
+        if self.require_neural_player and not any(_can_be_neural(p, r) for p, r in self.episode_roles.items()):
             raise ValueError(f"{self.phase_name}: require_neural_player is set but no role can be neural")
         while True:
             out = {}
             for pid, role in self.episode_roles.items():
-                ctrl = self.controller_overrides.get(role)
+                ctrl = self._pinned_controller(pid, role)
                 out[pid] = ctrl if ctrl is not None else roll_controller(self.controller_weights[role], rng)
             if not self.require_neural_player or "neural" in out.values():
                 return out

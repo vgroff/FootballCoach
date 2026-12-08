@@ -27,7 +27,11 @@ TABLE = load_ai_config()["reward"]["phase2"]["terminal"]
 
 
 def _rules_env() -> RoleScenarioEnv:
-    return build_role_env(PHASE2, controller_weights=ALL_RULES)
+    # The 1v2 (no second attacker), whatever the configured second_attacker_prob:
+    # these tests pin 1v2 behaviour; the 2v2 has its own tests (test_phase2_2v2_env.py).
+    env = build_role_env(PHASE2, controller_weights=ALL_RULES)
+    env.scenario_kwargs = {**env.scenario_kwargs, "second_attacker_prob": 0.0}
+    return env
 
 
 def _run_episode(env, seed):

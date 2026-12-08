@@ -96,11 +96,28 @@ def _reconcile_attacker(expert: "RulesExpert", player, match) -> None:
     expert.state["kick_count"] = kicks
 
 
+def _reconcile_receiver(expert: "RulesExpert", player, match) -> None:
+    """BallReceiverThenShootAI (phase 2's interim second attacker,
+    agent_plans/phase2_2v2_plan.md): it decides "received" from the REAL
+    possession at each call, so that memory follows the neural player by
+    itself; after the receipt its embedded carrier AI runs the run / shot
+    plan, which ends as in _reconcile_attacker when the neural player kicked
+    and the ball has gone."""
+    kicks = player.kick_count
+    if kicks > expert.state.get("kick_count", kicks) and match.ball.possessed_by != player.player_id:
+        expert.shadow = None
+        expert.core._carrier_ai._prev_dist_to_target = None
+    expert.state["kick_count"] = kicks
+
+
 def _reconcilers() -> dict:
-    from footballcoach.rules_ai import BallCarrierAttackerAI, Phase1RulesAI, StagedGoalkeeperAI
+    from footballcoach.rules_ai import (
+        BallCarrierAttackerAI, BallReceiverThenShootAI, Phase1RulesAI, StagedGoalkeeperAI,
+    )
     return {
         StagedGoalkeeperAI: _reconcile_keeper,
         BallCarrierAttackerAI: _reconcile_attacker,
+        BallReceiverThenShootAI: _reconcile_receiver,
         Phase1RulesAI: None,          # decides afresh every call; nothing to reconcile
     }
 

@@ -92,8 +92,15 @@ def test_bad_config_is_refused(bc_config, bad, match):
 
 # ---------------------------------------------------------------- the env
 
+def _no_second_attacker(env):
+    # These tests pin the 1v2's rows (the attacker trainee, the defender
+    # secondary), whatever the configured second_attacker_prob.
+    env.scenario_kwargs = {**env.scenario_kwargs, "second_attacker_prob": 0.0}
+    return env
+
+
 def _episode_rows(trainer, controllers, seed=4, steps=12):
-    env = build_role_env(PHASE2, controller_weights=controllers)
+    env = _no_second_attacker(build_role_env(PHASE2, controller_weights=controllers))
     env.sample_action_fn = trainer._sample_action
     env.rng = random.Random(seed)
     env.reset(seed=seed)
@@ -143,7 +150,7 @@ def test_the_batched_worker_stores_sources_and_secondary_labels(bc_config, train
     bc_config({**KICK_ONLY, "defender": {"tackle": {"coeff_start": 0.2, "coeff_end": 0.2, "anneal_fraction": 1.0}}})
     envs = []
     for _ in range(2):
-        e = build_role_env(PHASE2, controller_weights=NEURAL_ATK_DEF)
+        e = _no_second_attacker(build_role_env(PHASE2, controller_weights=NEURAL_ATK_DEF))
         e.sample_action_fn = trainer._sample_action
         e.require_neural_player = True
         envs.append(e)

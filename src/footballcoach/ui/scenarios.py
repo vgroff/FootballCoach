@@ -913,8 +913,27 @@ def build_1v2_scenario(
     no_keeper_prob: float = 0.0,
     random_initial_velocity: bool = False,
     gk_start_x_jitter_m: float = 0.0,
+    second_attacker_prob: float = 0.0,
+    second_attacker_onside_prob: float = 0.8,
+    second_attacker_width_min_m: float = 6.0,
+    second_attacker_width_max_m: float = 14.0,
+    second_attacker_onside_depth_min_m: float = 0.5,
+    second_attacker_onside_depth_max_m: float = 3.0,
+    second_attacker_offside_depth_min_m: float = 0.3,
+    second_attacker_offside_depth_max_m: float = 2.0,
 ) -> Match:
     """1v2: elite attacker vs. average defender + GK.
+
+    ``second_attacker_prob`` (phase-2 "2v2", agent_plans/phase2_2v2_plan.md):
+    chance the trial also has a second attacker ``attacker_2`` (same team, no
+    ball), placed by _place_support_attacker: roughly level with the offside
+    line, offset in width to the side away from the attacker, onside with
+    ``second_attacker_onside_prob`` (behind the line by an onside depth) and
+    otherwise slightly offside (beyond it by an offside depth). Everything
+    about him (presence, position, attributes, stamina, velocity) is drawn
+    from his OWN seeded streams, and he is appended last to the players, so a
+    seed builds exactly the same 1v2 whatever these knobs are when he is
+    absent. 0.0 (default) = never (the 1v2 as before).
 
     ``random_initial_velocity``: every player starts moving in a random
     direction (heading = that direction) at a speed uniform in [0, their own
@@ -1009,6 +1028,20 @@ def build_1v2_scenario(
     keeper_rng = random.Random(f"{seed}-1v2-keeper") if seed is not None else random.Random()
     with_keeper = not (no_keeper_prob > 0.0 and keeper_rng.random() < no_keeper_prob)
 
+    support: list[Player] = []
+    if second_attacker_prob > 0.0:
+        sup_rng = random.Random(f"{seed}-1v2-attacker2") if seed is not None else random.Random()
+        if sup_rng.random() < second_attacker_prob:
+            defenders_now = [defender, gk] if with_keeper else [defender]
+            support.append(_place_support_attacker(
+                "attacker_2", sup_rng, pitch, attacker_start, defenders_now,
+                skill=attacker_skill, attribute_tiers=attribute_tiers, stamina_range=stamina_range,
+                onside_prob=second_attacker_onside_prob,
+                width_m=(second_attacker_width_min_m, second_attacker_width_max_m),
+                onside_depth_m=(second_attacker_onside_depth_min_m, second_attacker_onside_depth_max_m),
+                offside_depth_m=(second_attacker_offside_depth_min_m, second_attacker_offside_depth_max_m),
+            ))
+
     ball = Ball.at_rest(attacker_start)
     ball.set_initial_possession(attacker.player_id)
     move_frac = rng.uniform(move_fraction_min, move_fraction_max)
@@ -1021,7 +1054,7 @@ def build_1v2_scenario(
 
     ui_cfg = load_gameplay_config().get("ui", {})
     match = Match(
-        pitch=pitch, players=[attacker, defender, gk] if with_keeper else [attacker, defender],
+        pitch=pitch, players=([attacker, defender, gk] if with_keeper else [attacker, defender]) + support,
         ball=ball, rng_reduction=rng_reduction, rng=rng,
         goal_linger_s=ui_cfg.get("goal_linger_s", 3.0),
         dt_s=sim_dt_s,
@@ -1057,18 +1090,105 @@ def build_1v2_scenario(
             _spd = vel_rng.uniform(0.0, _top)
             _p.heading_rad = _dir
             _p.velocity = Vector3(math.cos(_dir) * _spd, math.sin(_dir) * _spd, 0.0)
+        for _p in support:
+            # Own stream: the three draws above are unchanged by his presence.
+            _sv = random.Random(f"{seed}-1v2-{_p.player_id}-velocity") if seed is not None else random.Random()
+            _dir = _sv.uniform(-math.pi, math.pi)
+            _top = effective_top_speed(mvmt_r, _p.attributes.top_speed, _p.stamina, has_ball=False)
+            _spd = _sv.uniform(0.0, _top)
+            _p.heading_rad = _dir
+            _p.velocity = Vector3(math.cos(_dir) * _spd, math.sin(_dir) * _spd, 0.0)
 
+    _assign_1v2_rules_ais(match, attacker, support, defender, gk)
+    return match
+
+
+def build_role_scenario(
+    rng_reduction: float = 0.3,
+    *,
+    attackers: int = 1,
+    defenders: int = 1,
+    defending_keeper: bool = True,
+    attacking_keeper: bool = False,
+    **kwargs,
+) -> Match:
+    """N-v-M entry point for the role-based phases (agent_plans/phase2_2v2_plan.md
+    section 2.1): one attacking side (Team.LEFT, the first attacker on the ball)
+    against defenders and a keeper. Today it covers what build_1v2_scenario
+    builds -- 1 or 2 attackers (the second is ``attacker_2``) vs 1 defender
+    with or without the keeper -- with ``kwargs`` passed through; the shapes
+    the 3v3 step needs (a second defender, an attacking keeper) raise
+    NotImplementedError until they are added there (support players drawn from
+    their own seeded streams, as attacker_2 is)."""
+    if attackers not in (1, 2):
+        raise NotImplementedError(f"attackers={attackers}: only 1 or 2 so far")
+    if defenders != 1 or attacking_keeper:
+        raise NotImplementedError("a second defender / an attacking keeper: the 3v3 step")
+    kwargs["second_attacker_prob"] = 1.0 if attackers == 2 else 0.0
+    kwargs["no_keeper_prob"] = 0.0 if defending_keeper else 1.0
+    return build_1v2_scenario(rng_reduction, **kwargs)
+
+
+def _place_support_attacker(
+    player_id: str, rng: random.Random, pitch: Pitch, carrier_start: Vector3, defenders: list,
+    *, skill: float, attribute_tiers: dict | None, stamina_range, onside_prob: float,
+    width_m: tuple, onside_depth_m: tuple, offside_depth_m: tuple,
+) -> Player:
+    """An attacker without the ball (Team.LEFT, attacking +x) for the 1v2
+    builder's second_attacker_prob: x relative to the offside line
+    (engine/offside.offside_line_x, single source; the carrier's ball sets it
+    too) -- behind it by ``onside_depth_m`` with ``onside_prob``, else beyond
+    it by ``offside_depth_m``; y offset from the outfield defender by
+    ``width_m`` on the side away from the carrier. Every draw from ``rng``
+    (his own stream), attributes / stamina from a stream derived from it."""
+    from footballcoach.engine.offside import offside_line_x
+
+    line_x = offside_line_x(defenders, Team.LEFT, carrier_start.x, pitch.half_length)
+    onside = rng.random() < onside_prob
+    lo, hi = onside_depth_m if onside else offside_depth_m
+    depth = rng.uniform(lo, hi)
+    x = line_x - depth if onside else line_x + depth
+    outfield = next((d for d in defenders if not d.is_goalkeeper), defenders[0])
+    side = -1.0 if carrier_start.y > outfield.position.y else 1.0
+    y = outfield.position.y + side * rng.uniform(*width_m)
+    x = max(-pitch.half_length + 1.0, min(pitch.half_length - 1.0, x))
+    y = max(-pitch.half_width + 1.0, min(pitch.half_width - 1.0, y))
+
+    attr_rng = random.Random(rng.random())
+    tiers = (attribute_tiers or {}).get("attacker")
+    if tiers:
+        from footballcoach.generation.attributes import generate_attributes
+        attrs = generate_attributes(tier=tiers[attr_rng.randrange(len(tiers))], rng=random.Random(attr_rng.random()))
+    else:
+        attrs = PlayerAttributes.average(skill)
+    player = Player.create(player_id, Team.LEFT, attrs, position=Vector3(x, y, 0.0))
+    if stamina_range is not None:
+        player.stamina = attr_rng.uniform(float(stamina_range[0]), float(stamina_range[1]))
+    # His opening run: straight up the pitch toward the goal line.
+    player.current_order = MoveOrder(target_position=Vector3(pitch.half_length - 6.0, y, 0.0), sprint=True)
+    return player
+
+
+def _assign_1v2_rules_ais(match: Match, attacker: Player, support: list, defender: Player, gk: Player) -> None:
+    """THE place the 1v2 / 2v2 builder gives every player his rules AI (the
+    role's label source under role BC, ai/bc/role_experts.RulesExpert, and the
+    opponent when the role rolls "rules"). The generalised rules attacker
+    (agent_plans/phase2_2v2_plan.md section 3) drops in here for the
+    attacker and every support attacker."""
     # aim_point omitted -> BallCarrierAttackerAI picks a live, goalkeeper-aware
     # corner at the moment of shooting (see shot_selection.choose_shot_target).
     # Wrapped: its decide() deliberately abandons current_order without
     # setting a fresh one once the attacker loses the ball (e.g. after
     # shooting) -- see _IdleFallbackAI's own docstring.
     attacker.ai = _IdleFallbackAI(BallCarrierAttackerAI(power_fraction=0.9))
+    for sup in support:
+        # Interim (until the rules attacker): keep his run, receive the ball
+        # if it comes his way, then the usual carrier logic.
+        sup.ai = _IdleFallbackAI(BallReceiverThenShootAI())
     # Phase1RulesAI.decide() unconditionally sets a fresh order every call
     # (see its own docstring) -- no idle-fallback gap to wrap.
     defender.ai = Phase1RulesAI()
     gk.ai = _IdleFallbackAI(StagedGoalkeeperAI())
-    return match
 
 
 # ---------------------------------------------------------------------------
