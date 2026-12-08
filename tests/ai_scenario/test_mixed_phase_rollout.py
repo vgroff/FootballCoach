@@ -108,4 +108,4 @@ def test_non_batched_paths_refuse_a_mix():
 def test_format_tag_outcomes_uses_the_phase_vocabulary_order():
     line = format_tag_outcomes(TAG, ["saved", "goal", "goal", "timeout"], [4.0, 4.0, 1.0, -1.0])
     assert line == (f"{TAG}(4): goal=50.0% saved=25.0% defence_possession=0.0% "
-                    "shot_off_target=0.0% attacker_out=0.0% timeout=25.0%  trainee_rew=+2.000")
+                    "shot_off_target=0.0% attacker_out=0.0% offside=0.0% timeout=25.0%  trainee_rew=+2.000")
