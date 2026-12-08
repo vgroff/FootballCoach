@@ -1501,8 +1501,15 @@ def bc_loss_from_tensor(
                 logged = split["rows"].detach().clone()
                 logged[:, 0] = logged[:, 0] - dec_weight * sum(excl).detach()
                 split["rows_logged"] = logged
+                # The same with gradients: for a caller that must NOT train the
+                # shared trunk on heads that cannot act (distill role_bc,
+                # role_bc_train_frozen_heads false).
+                no_frozen = split["rows"].clone()
+                no_frozen[:, 0] = no_frozen[:, 0] - dec_weight * sum(excl)
+                split["rows_without_excluded"] = no_frozen
             else:
                 split["rows_logged"] = split["rows"].detach()
+                split["rows_without_excluded"] = split["rows"]
 
     if return_breakdown:
         # kick_direction/kick_power/kick_spin are gated to zero on non-kick

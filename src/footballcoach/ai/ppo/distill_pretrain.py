@@ -299,8 +299,22 @@ def role_bc_loss(trainer, d, e, mb: dict, label_smoothing: float) -> tuple[torch
                                       log_exclude_decision_heads=frozen)
     m = (w > 0) & split["valid"].bool()
     denom = m.sum().clamp(min=1)
-    train = (split["rows"].sum(dim=1) * w * m).sum() / denom
-    logged = (split["rows_logged"].sum(dim=1) * w * m).sum() / denom
+    # role_bc_train_frozen_heads false: the frozen decision heads' terms are
+    # left out of the TRAINED loss too (they cannot act; training them only
+    # drags the shared trunk). Default True = as before.
+    rows = split["rows"] if getattr(trainer, "_role_bc_train_frozen_heads", True) else split["rows_without_excluded"]
+    # role_bc_groups (e.g. ["other"]): train only these GROUP_ROW_COLUMNS --
+    # an off-ball supporting player has no kick / tackle opportunity, so those
+    # heads cannot act on his rows (PPO never trains them there) and their
+    # "don't kick / don't tackle" labels would only drag the trunk.
+    groups = getattr(trainer, "_role_bc_groups", None)
+    logged_rows = split["rows_logged"]
+    if groups:
+        from footballcoach.ai.ppo.bc import GROUP_ROW_COLUMNS
+        cols = [i for i, g in enumerate(GROUP_ROW_COLUMNS) if g in groups]
+        rows, logged_rows = rows[:, cols], logged_rows[:, cols]  # the log reports what is trained
+    train = (rows.sum(dim=1) * w * m).sum() / denom
+    logged = (logged_rows.sum(dim=1) * w * m).sum() / denom
     return train, logged
 
 
@@ -410,6 +424,12 @@ def _player_field(name: str) -> int:
     return [f.name for f in dataclasses.fields(PlayerFeatures)].index(name)
 
 
+def _ball_field(name: str) -> int:
+    import dataclasses
+    from footballcoach.ai.obs.schema import BallFeatures
+    return [f.name for f in dataclasses.fields(BallFeatures)].index(name)
+
+
 def role_bc_rows(obs: dict, batch: dict, role_bc: dict) -> tuple[torch.Tensor, torch.Tensor]:
     """(mask, coeff) over the REAL rollout rows: which rows the role's rules AI
     teaches (bc_w = coeff, no teacher KL). ``role_bc`` = {role: (coeff,
@@ -440,9 +460,21 @@ def role_bc_rows(obs: dict, batch: dict, role_bc: dict) -> tuple[torch.Tensor, t
             if off_ball is None:
                 sf, of = obs["self_feat"], obs["other_feat"]
                 no_ball = sf[:, _player_field("has_possession")] < 0.5
-                mate = ((of[:, :, _player_field("exists")] > 0.5) & (of[:, :, _player_field("is_own_team")] > 0.5)
-                        & (of[:, :, _player_field("is_goalkeeper")] < 0.5)).any(dim=1)
-                off_ball = no_ball & mate
+                mate_slot = ((of[:, :, _player_field("exists")] > 0.5) & (of[:, :, _player_field("is_own_team")] > 0.5)
+                             & (of[:, :, _player_field("is_goalkeeper")] < 0.5))
+                mate = mate_slot.any(dim=1)
+                # Supporting play only: a teammate has the ball, or it is loose
+                # after an own-team touch (a pass on its way) -- not pressing
+                # when the opponents have it.
+                mate_has_ball = (mate_slot & (of[:, :, _player_field("has_possession")] > 0.5)).any(dim=1)
+                bf = obs.get("ball_feat")
+                own_loose = torch.zeros_like(no_ball)
+                if bf is not None:
+                    loose = bf[:, _ball_field("is_loose")] > 0.5
+                    own_last = (bf[:, _ball_field("last_touch_team_direction")]
+                                * sf[:, _player_field("attacking_direction")]) > 0.0
+                    own_loose = loose & own_last
+                off_ball = no_ball & mate & (mate_has_ball | own_loose)
             m = m & off_ball
         mask |= m
         coeff[m] = float(c)
@@ -581,6 +613,8 @@ def distill_pretrain(trainer, phase_id: int, cfg: Optional[dict] = None, checkpo
     if cfg.get("role_bc_direction_loss_weight") is not None:
         overrides["direction_loss_weight"] = float(cfg["role_bc_direction_loss_weight"])
     trainer._role_bc_loss_overrides = overrides
+    trainer._role_bc_train_frozen_heads = bool(cfg.get("role_bc_train_frozen_heads", True))
+    trainer._role_bc_groups = list(cfg.get("role_bc_groups") or []) or None
     # role_bc with counterfactuals: the BC-taught rows get no counterfactual
     # copy (it would have no teacher; prepare() leaves them out). With held-out
     # episodes: the batch's BC labels / sources are split with the rows.

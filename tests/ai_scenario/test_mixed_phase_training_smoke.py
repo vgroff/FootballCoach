@@ -286,22 +286,33 @@ def test_role_bc_rows_get_no_counterfactual_copy_and_no_teacher_kl():
 
 
 def test_role_bc_off_ball_with_teammate_only_selects_supporting_attackers():
-    from footballcoach.ai.ppo.distill_pretrain import _player_field, role_bc_rows
+    """Only supporting play: no ball, an outfield teammate, and the teammate
+    has it or it is loose after an own-team touch (not pressing the opponents)."""
+    from footballcoach.ai.ppo.distill_pretrain import _ball_field, _player_field, role_bc_rows
     from footballcoach.ai.ppo.bc_sources import source_id
-    from footballcoach.ai.obs.schema import PLAYER_FEATURE_DIM, MAX_OTHER_PLAYERS
+    from footballcoach.ai.obs.schema import BALL_FEATURE_DIM, PLAYER_FEATURE_DIM, MAX_OTHER_PLAYERS
     # The filter does not depend on the role: use the keeper's (always configured) BC source.
     sid = source_id(2, "goalkeeper")
-    n = 4
+    n = 6
     sf = torch.zeros(n, PLAYER_FEATURE_DIM)
+    sf[:, _player_field("attacking_direction")] = 1.0
     of = torch.zeros(n, MAX_OTHER_PLAYERS, PLAYER_FEATURE_DIM)
-    sf[1, _player_field("has_possession")] = 1.0           # row 1: on the ball
-    for r in (0, 1, 3):                                      # rows 0, 1, 3 have an outfield teammate
+    bf = torch.zeros(n, BALL_FEATURE_DIM)
+    for r in range(n):                                       # every row has an outfield teammate in slot 0
         of[r, 0, _player_field("exists")] = 1.0
         of[r, 0, _player_field("is_own_team")] = 1.0
-    of[3, 0, _player_field("is_goalkeeper")] = 1.0          # row 3: the teammate is a keeper
-    mask, coeff = role_bc_rows({"self_feat": sf, "other_feat": of}, {"bc_sources": torch.full((n,), sid)},
-                               {"goalkeeper": (1.5, True)})
-    assert mask.tolist() == [True, False, False, False]
+    of[0, 0, _player_field("has_possession")] = 1.0          # 0: teammate on the ball -> yes
+    sf[1, _player_field("has_possession")] = 1.0             # 1: I have the ball -> no
+    bf[2, _ball_field("is_loose")] = 1.0                     # 2: loose after OUR touch -> yes
+    bf[2, _ball_field("last_touch_team_direction")] = 1.0
+    bf[3, _ball_field("is_loose")] = 1.0                     # 3: loose after THEIR touch -> no
+    bf[3, _ball_field("last_touch_team_direction")] = -1.0
+    # 4: an opponent has the ball (nothing set for us) -> no
+    of[5, 0, _player_field("is_goalkeeper")] = 1.0           # 5: the only teammate is a keeper -> no
+    of[5, 0, _player_field("has_possession")] = 1.0
+    mask, coeff = role_bc_rows({"self_feat": sf, "other_feat": of, "ball_feat": bf},
+                               {"bc_sources": torch.full((n,), sid)}, {"goalkeeper": (1.5, True)})
+    assert mask.tolist() == [True, False, True, False, False, False]
     assert coeff[0] == 1.5
 
 
