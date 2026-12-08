@@ -34,6 +34,7 @@ from footballcoach.mathutils import Vector3
 from footballcoach.orders import (
     GetPossessionOrder,
     MoveOrder,
+    PassOrder,
     SaveOrder,
     ShootOrder,
     StopOrder,
@@ -321,6 +322,46 @@ class StopWhenIdleAI(PlayerAI):
 
     def act(self, player: Player, match: Match, trial_tick: int) -> None:
         if player.current_order is None:
+            player.current_order = StopOrder()
+
+
+class CarryThenPassAI(PlayerAI):
+    """Scripted passer (the UI 2v2, the through-ball tuning): carry the ball
+    toward ``carry_target`` for ``delay_s`` (0 = pass on the first tick), then
+    play ONE ``PassOrder`` to ``receiver_id`` (a through ball when
+    ``through_ball`` is set, else the ordinary led pass scaled by
+    ``power_multiplier``), then stop. If the ball is lost before the pass, it
+    just stops."""
+
+    def __init__(self, receiver_id: str, carry_target: Vector3, delay_s: float = 0.0,
+                 through_ball=None, power_multiplier: float = 1.0) -> None:
+        self.receiver_id = receiver_id
+        self.carry_target = carry_target
+        self.delay_s = delay_s
+        self.through_ball = through_ball
+        self.power_multiplier = power_multiplier
+        self._passed = False
+        self._start_s = None  # match time of the first act() (the UI's match.step() has no trial tick)
+
+    def act(self, player: Player, match: Match, trial_tick: int) -> None:
+        if not self._passed and match.ball.possessed_by == player.player_id:
+            if self._start_s is None:
+                self._start_s = match.time_s
+            if match.time_s - self._start_s >= self.delay_s:
+                receiver = match.player_by_id(self.receiver_id)
+                player.current_order = PassOrder(
+                    target_position=receiver.position, target_player_id=self.receiver_id,
+                    power_multiplier=self.power_multiplier, through_ball=self.through_ball,
+                )
+                self._passed = True
+            elif not isinstance(player.current_order, MoveOrder):
+                player.current_order = MoveOrder(target_position=self.carry_target, sprint=False)
+            return
+        if not self._passed:
+            # Lost the ball before passing: stop carrying toward goal.
+            self._passed = True
+            player.current_order = StopOrder()
+        elif player.current_order is None:
             player.current_order = StopOrder()
 
 

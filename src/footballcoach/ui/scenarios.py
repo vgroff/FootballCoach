@@ -666,6 +666,7 @@ def build_pass_scenario(
 from footballcoach.rules_ai import (
     BallCarrierAttackerAI,
     BallReceiverThenShootAI,
+    CarryThenPassAI,
     NeuralPlayerAI,
     PassReceiverAI,
     StagedGoalkeeperAI,
@@ -741,6 +742,12 @@ def build_2v2_scenario(
     defender_dist_from_goal_m: float | None = None,
     defender_y_m: float | None = None,
     pass_power_multiplier: float | None = None,
+    pass_mode: str | None = None,
+    pass_delay_s: float | None = None,
+    tb_arrival_speed_mps: float | None = None,
+    tb_lead_scale: float | None = None,
+    tb_max_lead_s: float | None = None,
+    tb_pitch_margin_m: float | None = None,
 ) -> Match:
     """2v2: attacker A (ball) passes to attacker B; defender + GK defend.
 
@@ -754,7 +761,13 @@ def build_2v2_scenario(
     ``attacker_b_running`` — if True, attacker B starts at full sprint speed.
     ``defender_dist_from_goal_m`` — distance of the defender from the right goal line.
     ``defender_y_m`` — lateral (y) position of the defender.
-    ``pass_power_multiplier`` — scales the auto-computed pass speed (1.0 = unmodified).
+    ``pass_power_multiplier`` — scales the auto-computed pass speed (1.0 = unmodified;
+    "led" pass mode only).
+    ``pass_mode`` — "through" (engine/through_ball.py: meeting point and pace from the
+    engine's ball physics, ``tb_*`` knobs) or "led" (the old auto-paced led pass).
+    ``pass_delay_s`` — A carries the ball toward goal this long before passing.
+    ``tb_arrival_speed_mps`` / ``tb_lead_scale`` / ``tb_max_lead_s`` / ``tb_pitch_margin_m``
+    — ThroughBallParams (see that class).
     """
     _cfg = _2v2_cfg()
     if attacker_skill_min is None: attacker_skill_min = float(_cfg.get("attacker_skill_min", 0.7))
@@ -772,6 +785,12 @@ def build_2v2_scenario(
     if defender_dist_from_goal_m is None: defender_dist_from_goal_m = float(_cfg.get("defender_dist_from_goal_m", 8.0))
     if defender_y_m is None: defender_y_m = float(_cfg.get("defender_y_m", 0.0))
     if pass_power_multiplier is None: pass_power_multiplier = float(_cfg.get("pass_power_multiplier", 1.5))
+    if pass_mode is None: pass_mode = str(_cfg.get("pass_mode", "through"))
+    if pass_delay_s is None: pass_delay_s = float(_cfg.get("pass_delay_s", 0.0))
+    if tb_arrival_speed_mps is None: tb_arrival_speed_mps = float(_cfg.get("tb_arrival_speed_mps", 6.0))
+    if tb_lead_scale is None: tb_lead_scale = float(_cfg.get("tb_lead_scale", 1.0))
+    if tb_max_lead_s is None: tb_max_lead_s = float(_cfg.get("tb_max_lead_s", 3.0))
+    if tb_pitch_margin_m is None: tb_pitch_margin_m = float(_cfg.get("tb_pitch_margin_m", 2.0))
 
     _attr_names = ("top_speed", "acceleration", "stamina", "kick_precision",
                    "kick_power", "dribbling", "ball_control", "tackling")
@@ -835,18 +854,22 @@ def build_2v2_scenario(
         attacker_b.velocity = Vector3(sprint_speed, 0.0, 0.0)
         attacker_b.heading_rad = 0.0  # facing +x toward right goal
 
-    attacker_a.current_order = PassOrder(
-        target_position=attacker_b.position,
-        target_player_id=attacker_b.player_id,
-        power_multiplier=pass_power_multiplier,
+    from footballcoach.engine.through_ball import ThroughBallParams
+    through_ball = (
+        ThroughBallParams(arrival_speed_mps=tb_arrival_speed_mps, lead_scale=tb_lead_scale,
+                          max_lead_s=tb_max_lead_s, pitch_margin_m=tb_pitch_margin_m)
+        if pass_mode == "through" else None
     )
     defender.current_order = GetPossessionOrder()
     gk.current_order = MoveOrder(target_position=pitch.right_goal_centre, sprint=False,
                                   max_speed_on_arrival_mps=0.0)
 
-    # attacker_a's PassOrder always completes in a single tick; nothing else
-    # drives it afterwards, so hold position instead of crashing next tick.
-    attacker_a.ai = StopWhenIdleAI()
+    # Carries toward goal for pass_delay_s, plays one pass to B, then stops.
+    attacker_a.ai = CarryThenPassAI(
+        attacker_b.player_id, carry_target=pitch.right_goal_centre, delay_s=pass_delay_s,
+        through_ball=through_ball,
+        power_multiplier=pass_power_multiplier if through_ball is None else 1.0,
+    )
 
     # goal_aim_point omitted -> BallCarrierAttackerAI (via BallReceiverThenShootAI)
     # picks a live, goalkeeper-aware corner at the moment of shooting.
@@ -2344,7 +2367,13 @@ def _build_2v2_params() -> list:
         ScenarioBoolParam("attacker_b_running", "Attacker B starts at full sprint", default=bool(c.get("attacker_b_running", True))),
         ScenarioParam("defender_dist_from_goal_m", "Defender: dist from goal (m)", 1.0, 50.0, 0.5, float(c.get("defender_dist_from_goal_m", 8.0))),
         ScenarioParam("defender_y_m", "Defender: lateral position (m)", -20.0, 20.0, 0.5, float(c.get("defender_y_m", 0.0))),
-        ScenarioParam("pass_power_multiplier", "Pass power multiplier", 0.5, 3.0, 0.1, float(c.get("pass_power_multiplier", 1.5))),
+        ScenarioParam("pass_power_multiplier", "Pass power multiplier (led mode)", 0.5, 5.0, 0.1, float(c.get("pass_power_multiplier", 1.5))),
+        ScenarioChoiceParam("pass_mode", "Pass mode", ("through", "led"), str(c.get("pass_mode", "through"))),
+        ScenarioParam("pass_delay_s", "A carries before passing (s)", 0.0, 5.0, 0.1, float(c.get("pass_delay_s", 0.0))),
+        ScenarioParam("tb_arrival_speed_mps", "Through ball: arrival speed (m/s)", 0.5, 15.0, 0.5, float(c.get("tb_arrival_speed_mps", 6.0))),
+        ScenarioParam("tb_lead_scale", "Through ball: lead (1 = onto run, >1 ahead)", 0.0, 2.0, 0.05, float(c.get("tb_lead_scale", 1.0))),
+        ScenarioParam("tb_max_lead_s", "Through ball: max travel time (s)", 0.5, 5.0, 0.1, float(c.get("tb_max_lead_s", 3.0))),
+        ScenarioParam("tb_pitch_margin_m", "Through ball: margin inside lines (m)", 0.0, 10.0, 0.5, float(c.get("tb_pitch_margin_m", 2.0))),
     ]
 
 

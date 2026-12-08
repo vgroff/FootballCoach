@@ -17,6 +17,13 @@
     "defender_dist_from_goal_m": 7.5,
     "defender_y_m": -5.8,
     "pass_power_multiplier": 3.4,
+    "pass_mode": "through",
+    "pass_delay_s": 0.0,
+    "tb_arrival_speed_mps": 6.0,
+    "tb_lead_scale": 1.0,
+    "tb_max_lead_s": 3.0,
+    "tb_pitch_margin_m": 2.0,
+    "_comment_through_ball_20261208": "pass_mode 'through' = engine/through_ball.py (meeting point + pace from the engine's own ball physics, ball meets B at tb_arrival_speed_mps); 'led' = the old auto-paced led pass scaled by pass_power_multiplier (3.4 compensated its short, slow passes). pass_delay_s: A carries toward goal before passing. Tuning in the UI (user, 2026-12-08).",
 
     "_comment_attrs": "Per-player attribute overrides. Each key overrides that attribute for the uniform skill drawn from *_skill_min/max. Omit a key to keep the uniform value. Attributes: top_speed, acceleration, stamina, kick_precision, kick_power, dribbling, ball_control, tackling.",
     "atk_a_attrs": {

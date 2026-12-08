@@ -30,6 +30,7 @@ from footballcoach.mathutils.tolerances import GEOM_ZERO_EPS
 if TYPE_CHECKING:
     from footballcoach.engine.match import Match
     from footballcoach.entities.player import Player
+    from footballcoach.engine.through_ball import ThroughBallParams
 
 
 class OrderStatus(Enum):
@@ -765,6 +766,28 @@ class PassOrder:
     target_player_id: str | None = None  # set for leading passes
     status: OrderStatus = OrderStatus.PENDING
     on_complete: Callable[[], None] | None = field(default=None, repr=False, compare=False)
+    # Through ball (engine/through_ball.py): with a target_player_id, plan the
+    # meeting point and launch speed from the engine's own ball physics so the
+    # ball meets the runner at through_ball.arrival_speed_mps. None (default)
+    # = the ordinary led pass above. Falls back to it when no plan exists.
+    through_ball: "ThroughBallParams | None" = None
+
+    def _through_ball_plan(self, player: "Player", match: "Match"):
+        from footballcoach.engine.through_ball import plan_through_ball
+        if self.through_ball is None or self.target_player_id is None:
+            return None
+        receiver = match.player_by_id_or_none(self.target_player_id)
+        if receiver is None:
+            return None
+        pp = match.passing_params
+        return plan_through_ball(
+            player.position, receiver.position, receiver.velocity, self.through_ball,
+            dt_s=match.dt_s, ball_params=match.ball_physics_params,
+            min_speed_mps=pp.min_speed_mps, max_speed_mps=pp.max_speed_mps,
+            half_length_m=match.pitch.half_length, half_width_m=match.pitch.half_width,
+            receiver_target=(receiver.current_order.target_position
+                             if isinstance(receiver.current_order, MoveOrder) else None),
+        )
 
     def execute(self, player: "Player", match: "Match", dt: float) -> bool:
         """Execute the pass this tick if the player has possession.  Always completes in one tick."""
@@ -772,7 +795,16 @@ class PassOrder:
         from footballcoach.engine.movement import effective_top_speed
 
         if match.ball.possessed_by == player.player_id:
-            pass_target = match._leading_pass_target(player, self)
+            power_fraction, power_multiplier = self.power_fraction, self.power_multiplier
+            plan = self._through_ball_plan(player, match)
+            if plan is not None:
+                # Explicit pace: pass_ball scales PassingParams.max_speed_mps
+                # by the power fraction (power_multiplier 1).
+                power_fraction = plan.launch_speed_mps / match.passing_params.max_speed_mps
+                power_multiplier = 1.0
+                pass_target = plan.aim_point
+            else:
+                pass_target = match._leading_pass_target(player, self)
             top_speed = effective_top_speed(
                 match.movement_params, player.attributes.top_speed, player.stamina,
                 has_ball=True, ball_control_attr=player.attributes.ball_control,
@@ -782,12 +814,12 @@ class PassOrder:
                 pass_target - player.position, top_speed,
             )
             compensated = (
-                compensate_power_for_run_mult(self.power_fraction, run_mult)
-                if self.power_fraction is not None else None
+                compensate_power_for_run_mult(power_fraction, run_mult)
+                if power_fraction is not None else None
             )
             from footballcoach.engine.kick_intent import KickIntent
             player.pending_kick = KickIntent(
-                "pass", compensated, aim_point=pass_target, power_multiplier=self.power_multiplier,
+                "pass", compensated, aim_point=pass_target, power_multiplier=power_multiplier,
                 log_msg=f"{player.player_id} passed to {pass_target}",
             )
         # Follow through (or, if the ball was already lost, just keep moving
