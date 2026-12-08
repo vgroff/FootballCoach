@@ -967,6 +967,8 @@ class RulesAttackerAI(_RulesBasedAI):
         self._running = False
         # Diagnostics (tests / the rules-vs-rules check): the last decision taken.
         self.last_decision: str = ""
+        self.no_pass_reason: str = ""
+        self._last_no_pass_logged: str | None = None
 
     # --- geometry helpers ---------------------------------------------------
     @staticmethod
@@ -1004,43 +1006,69 @@ class RulesAttackerAI(_RulesBasedAI):
 
     # --- on the ball ----------------------------------------------------------
     def _pass_is_safe(self, passer: Player, plan, match: Match) -> bool:
+        return self._pass_unsafe_reason(passer, plan, match) is None
+
+    def _pass_unsafe_reason(self, passer: Player, plan, match: Match) -> "str | None":
+        """None when the pass is safe, else why not (for the no-pass log)."""
         margin = float(self.cfg["opponent_eta_margin_s"])
         clearance = float(self.cfg["lane_clearance_m"])
         a = passer.position.xy()
         b = plan.aim_point.xy()
         abx, aby = b.x - a.x, b.y - a.y
         ab_len2 = abx * abx + aby * aby
+        # The receiver gets to the meeting point at travel_time * lead_scale
+        # (he runs onto it); every opponent must be clearly later than him,
+        # counting his reach (a keeper claims with his hands).
+        receiver_t = plan.travel_time_s * max(self.through_ball.lead_scale, 1.0)
+        after = float(self.cfg["opponent_after_receiver_margin_s"])
         for o in match.players:
             if o.team == passer.team or o.state != PlayerState.ACTIVE:
                 continue
-            if self._sprint_eta(o, o.position.xy().distance_to(b), match) < plan.travel_time_s - margin:
-                return False
+            who = "keeper" if o.is_goalkeeper else o.player_id
+            reach = float(self.cfg["keeper_reach_m"] if o.is_goalkeeper else self.cfg["outfield_reach_m"])
+            if self._sprint_eta(o, max(0.0, o.position.xy().distance_to(b) - reach), match) < receiver_t + after:
+                return f"{who} gets to the meeting point first"
             if ab_len2 > GEOM_ZERO_EPS:
                 ox, oy = o.position.x - a.x, o.position.y - a.y
                 u = max(0.0, min(1.0, (ox * abx + oy * aby) / ab_len2))
                 cx, cy = a.x + abx * u, a.y + aby * u
                 perp = math.hypot(o.position.x - cx, o.position.y - cy)
                 if 0.0 < u < 1.0 and perp <= clearance:
-                    return False  # standing in the lane (e.g. right beside the passer)
+                    return f"{who} standing in the lane"
                 gap = max(0.0, perp - clearance)
                 if self._sprint_eta(o, gap, match) < plan.travel_time_s * u - margin:
-                    return False
-        return True
+                    return f"{who} cuts the lane"
+        return None
 
     def _best_pass(self, player: Player, match: Match):
-        """(PassOrder, advantage) for the best safe, onside teammate, or None."""
+        """(PassOrder, advantage) for the best safe, onside teammate, or None.
+        ``self.no_pass_reason`` is set to why there is none (the no-pass log)."""
+        import collections
         cfg = self.cfg
         own_q = self._chance(player.position, player, match)
         sign = self._sign(player)
         onside_margin = float(cfg["onside_margin_m"])
+        min_goalward = float(cfg["through_ball_min_receiver_goalward_mps"])
         best = None
+        reasons: "collections.Counter[str]" = collections.Counter()
+        best_short = None  # (adv, need) of the best safe pass below the threshold
         for mate in match.players:
             if (mate.team != player.team or mate.player_id == player.player_id or mate.is_goalkeeper
                     or mate.state != PlayerState.ACTIVE):
                 continue
             beyond = self._beyond_line(mate, match)
             if beyond > -onside_margin:
+                reasons[f"{mate.player_id} offside / within {onside_margin:g} m of the line ({beyond:+.1f} m)"] += 100
                 continue  # offside (or too close to it) at the moment of the pass
+            # Only a runner already moving toward goal (at least a little) gets
+            # a through ball (user, 2026-12-08).
+            g = self._goal_centre(mate, match)
+            gx, gy = g.x - mate.position.x, g.y - mate.position.y
+            gl = math.hypot(gx, gy)
+            goalward = (mate.velocity.x * gx + mate.velocity.y * gy) / gl if gl > GEOM_ZERO_EPS else 0.0
+            if goalward < min_goalward:
+                reasons[f"{mate.player_id} not running toward goal ({goalward:+.1f} m/s)"] += 100
+                continue
             urgent = beyond + sign * mate.velocity.x * float(cfg["urgency_lookahead_s"]) > -onside_margin
             need = float(cfg["pass_advantage_urgent_m"] if urgent else cfg["pass_advantage_m"])
             # The planner's meeting point for each travel-time cap (shorter =
@@ -1053,13 +1081,44 @@ class RulesAttackerAI(_RulesBasedAI):
                 order = PassOrder(target_position=mate.position, target_player_id=mate.player_id, through_ball=tb,
                                   receiver_breaks=self._will_break(mate, match))
                 plan = order._through_ball_plan(player, match)
-                if (plan is None or plan.arrival_speed_mps > float(cfg["max_arrival_speed_mps"])
-                        or not self._pass_is_safe(player, plan, match)):
+                if plan is None:
+                    reasons["no reachable meeting point"] += 1
+                    continue
+                if plan.arrival_speed_mps > float(cfg["max_arrival_speed_mps"]):
+                    reasons["ball would arrive too fast"] += 1
+                    continue
+                if match.pitch.half_length - sign * plan.aim_point.x < float(cfg["min_meeting_goal_line_m"]):
+                    reasons["meeting point too close to the goal line"] += 1
+                    continue
+                unsafe = self._pass_unsafe_reason(player, plan, match)
+                if unsafe is not None:
+                    reasons[unsafe] += 1
                     continue
                 adv = self._chance(plan.aim_point, player, match) - own_q
                 if adv >= need and (best is None or adv > best[1]):
                     best = (order, adv)
+                elif adv < need and (best_short is None or adv > best_short[0]):
+                    best_short = (adv, need)
+        if best is not None:
+            self.no_pass_reason = ""
+        elif best_short is not None:
+            self.no_pass_reason = f"safe pass but not better enough (advantage {best_short[0]:.1f} < {best_short[1]:.1f} m)"
+        elif reasons:
+            self.no_pass_reason = reasons.most_common(1)[0][0]
+        else:
+            self.no_pass_reason = "no teammate"
         return best
+
+    def _log_no_pass(self, player: Player, match: Match, reason: str) -> None:
+        """Game-log line when the reason for not passing CHANGES (user,
+        2026-12-08). Compared without its numbers (a distance or speed that
+        moves every tick is the same reason), shown with them."""
+        import re
+        key = re.sub(r"\(.*?\)", "", reason).strip()
+        if key != self._last_no_pass_logged:
+            self._last_no_pass_logged = key
+            if reason:
+                match._log_info(f"[AI] {player.player_id}: no pass -- {reason}")
 
     def _on_ball(self, player: Player, match: Match, trial_tick: int) -> None:
         if self._carry_start_s is None:
@@ -1072,9 +1131,13 @@ class RulesAttackerAI(_RulesBasedAI):
             if best is not None:
                 player.current_order = best[0]
                 self.last_decision = f"pass->{best[0].target_player_id}"
+                self._last_no_pass_logged = None
                 match._log_info(
                     f"[AI] {player.player_id}: through ball to {best[0].target_player_id} (adv {best[1]:.1f})")
                 return
+            self._log_no_pass(player, match, self.no_pass_reason)
+        else:
+            self._log_no_pass(player, match, f"carrying (< {float(self.cfg['min_carry_s']):g} s)")
         goal = self._goal_centre(player, match)
         goal_dist = player.position.xy().distance_to(goal.xy())
         if goal_dist <= float(self.cfg["shoot_now_goal_dist_m"]):

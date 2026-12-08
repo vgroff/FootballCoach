@@ -30,22 +30,31 @@ def test_both_attackers_get_the_rules_ai_in_rules_mode():
 
 
 def test_roles_swap_after_a_pass():
-    """A passes, B receives: B then runs the on-ball logic, A the off-ball one."""
-    m = build_2v2_scenario(attacker_ai="rules")
-    a, b = m.player_by_id("atk_a"), m.player_by_id("atk_b")
-    passed = received = False
-    for _ in range(240):
-        m.step()
-        passed = passed or a.ai.last_decision.startswith("pass->")
-        if passed and m.ball.possessed_by == "atk_b":
-            received = True
+    """A passes, B receives: B then runs the on-ball logic, A the off-ball one.
+    Played in the phase-2 2v2 viewer layout (seeded, B starts onside), all
+    rules; passes are selective, so the first trial with a received pass is used."""
+    from footballcoach.ui.scenarios import SCENARIOS
+    d = {x.key: x for x in SCENARIOS}["phase2_2v2_viewer"]
+    received = False
+    for i in range(60):
+        m = d.build(attacker_a="rules", attacker_b="rules", defender_ctrl="rules", keeper_ctrl="rules", seed_index=i)
+        a, b = m.player_by_id("attacker"), m.player_by_id("attacker_2")
+        a_ai, b_ai = getattr(a.ai, "_inner", a.ai), getattr(b.ai, "_inner", b.ai)
+        passed = False
+        for _ in range(300):
+            m.step()
+            passed = passed or a_ai.last_decision.startswith("pass->")
+            if passed and m.ball.possessed_by == "attacker_2":
+                received = True
+                break
+        if received:
             break
-    assert passed and received
+    assert received
     for _ in range(8):  # a couple of decision ticks
         m.step()
-    if m.ball.possessed_by == "atk_b":
-        assert b.ai.last_decision in ("carry", "shoot") or b.ai.last_decision.startswith("pass->")
-    assert a.ai.last_decision in ("hold", "run", "run_end", "chase", "restricted", "receive", "")
+    if m.ball.possessed_by == "attacker_2":
+        assert b_ai.last_decision in ("carry", "shoot") or b_ai.last_decision.startswith("pass->")
+    assert a_ai.last_decision in ("hold", "run", "run_end", "chase", "restricted", "receive", "")
 
 
 @pytest.mark.parametrize("seed", range(40))

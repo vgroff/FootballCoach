@@ -34,7 +34,16 @@ class NeuralWithRulesPassesAI(NeuralPlayerAI):
         super().commit(player, match, trial_tick)
         if match.ball.possessed_by == player.player_id and not player.kicked_this_tick:
             saved = player.current_order
-            self._rules.act(player, match, trial_tick)
+            # Only the rules AI's pass / no-pass lines reach the game log: its
+            # other decisions (carry, shoot) are not played, logging them would mislead.
+            cb = match.log_callback
+            if cb is not None:
+                match.log_callback = lambda lvl, msg, detail=None: (
+                    cb(lvl, msg, detail) if ("no pass" in msg or "through ball" in msg) else None)
+            try:
+                self._rules.act(player, match, trial_tick)
+            finally:
+                match.log_callback = cb
             if isinstance(player.current_order, PassOrder) and player.current_order is not saved:
                 self.passes += 1
                 log.info(f"{player.player_id}: rules through ball to {player.current_order.target_player_id} "
