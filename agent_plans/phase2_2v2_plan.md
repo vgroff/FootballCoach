@@ -159,6 +159,21 @@ slow; the UI 2v2 already inflates them with `pass_power_multiplier` 1.5.
   baseline. Zero-shot (the network has never played off the ball) and again
   after the refit.
 
+- **P3 is passing worth it?** (user, 2026-12-08: "in theory the through
+  ball should be better, otherwise it's not gonna learn it"). Same seeds,
+  2v2 (rules defender + rules keeper, B = rules receiver/runner), A varied:
+  (a) rules A plays the through ball (the new rules attacker / the tuned
+  planner, lead 1.05, arrival 8); (b) rules A ignores B and shoots straight
+  away (ShootOrder); (c) rules A carries and shoots as the 1v2 rules
+  attacker does today (B a decoy); (d) neural A (current network,
+  zero-shot), B rules. Report goal / saved / defence / offside rates with
+  standard errors, per start position (onside / offside start, distance to
+  goal) -- the passing advantage may only exist in some starts. If (a) is
+  not clearly above (b) and (c), tune the scenario / pass (or rewards)
+  before any refit: the reward would never teach passing.
+- All probe results go to the user before any refit or PPO (user,
+  2026-12-08).
+
 ## 7. Evals (new specs, the existing ones unchanged)
 
 For B episodes (`second_attacker_prob` 1.0 in the spec):
