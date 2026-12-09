@@ -121,3 +121,16 @@ steps; spin sigmas; the attacker vs the network keeper.
   2v2 57-62% offside <= 0.4%). KL ~0.0095. No errors.
 - Spreads: kick kappa 721 (flat), spin sigma 0.314 / 0.316, power 0.187,
   move kappa 244 -> 240.5 (slide continues, ~-9% since the start).
+
+## 07:00, checkpoints 58-68 (~34M steps): stable, two slow drifts to watch
+
+- Phase 1 per-hour means: ~1.07 (ckpt 1-13), 1.12 (14-24), 1.10 (25-35),
+  1.07 (36-46), 1.08 (47-57), 1.06 (58-68; range 1.005-1.128). Each hourly
+  mean has sem ~0.027, so 1.12 -> 1.06 is ~2 SE: a possible slow phase-1
+  decline, not clear yet. No action (user prefers patience); re-check next hours.
+- Phase 2 mixed small moves: keeper vs rules 11-12% -> 11.7-13.3% conceded,
+  attacker vs rules ~82 -> 79-83%, attacker vs network keeper 66-74%,
+  all-neural 60-64%, 2v2 goals UP 57-60 -> 60-64% (offside <= 0.7%). KL ~0.0097.
+- Spreads: kick kappa 721 (flat), spin sigma 0.318 / 0.320 (slowly up),
+  power 0.186, move kappa 240.5 -> 235.6 (~-11% since the start; ~3 h from
+  the ~220 level flagged earlier).
