@@ -198,3 +198,13 @@ steps; spin sigmas; the attacker vs the network keeper.
   (offside <= 0.9%). KL ~0.0098.
 - Move kappa 222 -> 217.6 (still sliding), kick kappa 728, spin 0.327 / 0.333,
   power 0.181. Still awaiting the user's decision on ent_move_dir_weight 4 -> 3.
+
+## 17:47, run86 checkpoints 48-58 (~29M steps after the restart): plateau
+
+- Phase 1 hourly mean ~1.047 (1.018-1.091): plateau at ~1.05 for 2 hours.
+- Phase 2 flat: attacker vs rules 79-82%, defender 8.5-9.6%, keeper
+  12.6-13.3%, attacker vs network keeper 71-76%, all-neural 62-67%, 2v2
+  60-67% (offside <= 0.7%). KL ~0.0098.
+- Move kappa 217.6 -> 215.0: the slide is slowing (~-2.6/h vs ~-4.6/h).
+  Kick kappa 726, spin 0.331 / 0.336, power 0.181. Still awaiting the user
+  on ent_move_dir_weight.
