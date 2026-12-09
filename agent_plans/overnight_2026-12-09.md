@@ -78,3 +78,17 @@ steps; spin sigmas; the attacker vs the network keeper.
   (the refit start), although the deterministic eval had cycle 9 ABOVE ckpt301
   (1.171 vs 1.112) -- so it is in the stochastic play (spreads / noise), not
   the means. No action; watching for an actual downward trend.
+
+## 03:00, checkpoints 14-24 (~12M steps): stable
+
+- Phase 1 vs rules recovered into run82's band: 1.06-1.16 (mean ~1.12 over
+  checkpoints 14-24, vs ~1.07 over 1-13) -- the earlier note resolves itself.
+- Phase 2 flat: attacker vs rules 82-84%, defender ~8.5%, keeper ~12% / 41%
+  saves, network attacker vs network keeper 70-74%, all-neural 58-64%,
+  all-neural 2v2 54-60% with offside 0.2-1.3%.
+- KL 0.009-0.015; per-head kick_dir 0.06 the largest; ratio spikes 21-130
+  (bounded by the clips); direction group still 100% clipped.
+- Spreads: kick kappa flat ~722 (no run82-style race), spin sigma 0.307 /
+  0.306 (slowly up), power sigma 0.189, move kappa 265 -> 253 (slowly DOWN
+  under the higher base entropy -- watch: a further fall would loosen
+  movement; no action yet). Edge penalty: 2.6% of kick rows outside the band.
