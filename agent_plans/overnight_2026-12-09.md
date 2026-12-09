@@ -173,3 +173,18 @@ steps; spin sigmas; the attacker vs the network keeper.
   0.184. Move kappa 230.7 -> 226.6: reaches the ~220 level flagged earlier in
   ~1.5 h -> raise with the user (trim ent_move_dir_weight 4 -> ~3 at a
   restart); no action without them.
+
+## 15:47, run86 checkpoints 26-36 (~18M steps after the restart): phase-1 decline now looks real
+
+- Phase 1 hourly means: 1.085 -> 1.07 -> 1.03 (0.968-1.069 this hour), from
+  run85's 1.12 peak: ~3 SE below the earlier hours.
+- Defender vs rules conceded creeping up: 8.3 -> 9.1-10.2%. Keeper 12.4-13.5%.
+- Attacking still improving: 2v2 63-68%, all-neural 63-68%, attacker vs
+  network keeper 71-74%; attacker vs rules 79-83%. KL ~0.0098 (one 0.017).
+- Move kappa 226.6 -> 222.0 (-16% since run85's start), crossing the ~220
+  level now; kick kappa 727 (flat), spin 0.325 / 0.327, power 0.183.
+- Reading (untested): the base entropy raise loosens movement precision, which
+  hurts the precise 1v1 contest (phase 1) and the defender most, while the
+  attack keeps improving. Proposed gentle tweak: restart from the latest
+  checkpoint with ent_move_dir_weight 4 -> ~3. Needs the user's go (no PPO
+  relaunch without check-in); notified the user, no action taken.
