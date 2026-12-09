@@ -162,3 +162,14 @@ steps; spin sigmas; the attacker vs the network keeper.
 - KL 0.009-0.012, ratio spikes up to 445 (bounded). Spreads: kick kappa 723
   (flat), spin 0.320 / 0.323, power 0.185, move kappa 234.5 -> 230.7 (slide
   continues, ~-13% since the run85 start).
+
+## 14:47, run86 checkpoints 14-25 (~12.5M steps after the restart)
+
+- Phase 1 1.013-1.123 (mean ~1.07): flat around run85/86's level, no slide.
+- Keeper vs rules stopped creeping: 12.8-13.3% (last hour 12.4-13.5).
+- 2v2 goals still rising: 61-68% (offside <= 0.7%); attacker vs network keeper
+  70-75%, all-neural 61-66%, attacker vs rules 78-83%, defender 8.3-9.8%.
+- KL ~0.0094. Spreads: kick kappa 724 (flat), spin 0.322 / 0.325, power
+  0.184. Move kappa 230.7 -> 226.6: reaches the ~220 level flagged earlier in
+  ~1.5 h -> raise with the user (trim ent_move_dir_weight 4 -> ~3 at a
+  restart); no action without them.
