@@ -92,3 +92,14 @@ steps; spin sigmas; the attacker vs the network keeper.
   0.306 (slowly up), power sigma 0.189, move kappa 265 -> 253 (slowly DOWN
   under the higher base entropy -- watch: a further fall would loosen
   movement; no action yet). Edge penalty: 2.6% of kick rows outside the band.
+
+## 04:01, checkpoints 25-35 (~17.5M steps): stable
+
+- Phase 1 1.05-1.16 (mean ~1.10); phase 2 unchanged (attacker vs rules
+  79-85%, keeper 11-13%, attacker vs network keeper 69-72%, all-neural 62-65%,
+  2v2 56-63% offside <= 0.9%). KL ~0.010; ratio spikes up to 377 (bounded).
+- Spreads: kick kappa 722 -> 718 (flat / slightly down), spin sigma 0.309,
+  power sigma 0.188. Move kappa keeps sliding: 265 -> 248 (~-6% in 17.5M steps,
+  ~-17% per 50M at this rate) -- the base entropy raise. Not hurting evals;
+  if it continues past ~220 it may be worth trimming ent_move_dir_weight
+  (4 -> ~3) at a restart. Flag for the user, no action.
