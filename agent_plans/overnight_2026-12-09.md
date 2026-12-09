@@ -57,3 +57,24 @@ weight 4), bounded-head edge penalty 1e-3, controllers defender 1:8 / keeper
 attacker in 50% of phase-2 trials, 2v2 trials back to the regular tiers.
 Pinned config verified. Watch: kick kappa no faster than ~x1.25 per 50M
 steps; spin sigmas; the attacker vs the network keeper.
+
+## 01:59, checkpoints 1-13 (~6.5M steps): stable, one note
+
+- KL 0.010-0.012 per update after a 0.063 first update (the edge penalty
+  pulling saturated raw kick powers back: kick rows outside [0.01, 0.99]
+  15.7% -> 3.4%; penalty term 0.0375 -> 6e-5; the raw-space power KL looks big
+  but the actual power is pinned at the 0.03 floor either way).
+- Spreads: kick kappa 733 -> 723 (falling slowly: the stronger azimuth
+  entropy holds it, no run82-style race), move kappa 265 -> 258, power sigma
+  0.189, spin sigma 0.30 -> 0.305 / 0.304.
+- Phase 2 flat: attacker vs rules 79-85%, defender 8-10% conceded, keeper
+  ~12% conceded / ~41% saves, network attacker vs network keeper 69-73%,
+  all-neural 58-64%, all-neural 2v2 56-61% with offside 0.4-2.0%.
+- Note: phase 1 vs rules (stochastic) averages ~1.07 (1.006-1.128) vs run82's
+  end 1.15-1.20, tripping the run82 rule (5-ckpt mean < 1.10 / a reading
+  < 1.05). Checked: NOT a slide during PPO -- checkpoint 1 was already 1.071
+  and it is flat since. Fewer box possessions (554-577 vs 578-592 of 920) and
+  a few more timeouts / misses (misses 6-17 vs 7-9). The offset predates PPO
+  (the refit start), although the deterministic eval had cycle 9 ABOVE ckpt301
+  (1.171 vs 1.112) -- so it is in the stochastic play (spreads / noise), not
+  the means. No action; watching for an actual downward trend.
