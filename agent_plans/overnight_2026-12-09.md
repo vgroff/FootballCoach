@@ -238,3 +238,15 @@ steps; spin sigmas; the attacker vs the network keeper.
   21.5% (saves 40.2 -> 30.9%). The keeper's mean policy got worse, not just
   its sampling noise: a real regression. Recommendation to the user: restart
   from ckpt 70 in a fresh dir with ent_move_dir_weight 4 -> ~3. Awaiting go.
+
+## 20:47, run86 checkpoints 81-91: keeper recovering by itself
+
+- Keeper vs rules (stochastic): 20.7-21.3% at ckpts 81-85, then 17.4, 16.7,
+  16.1, 15.7, 15.2, 15.9% at 86-91 -- recovering toward the ~12-13% before
+  the spike, not there yet (like run82's keeper drift, which reversed).
+- One more KL bump 0.0297 (smaller); others 0.009-0.014.
+- Phase 1 ~1.06 (1.03-1.10), attacker vs rules 79-83%, defender 8.3-9.3%,
+  attacker vs network keeper 67-74%, all-neural 65-69%, 2v2 59-66%.
+- Move kappa 208 -> 204.4 (still sliding), kick kappa 718, spin 0.339 / 0.346.
+- Restart from ckpt 70 with ent_move_dir_weight 4 -> ~3 still the user's
+  call; with the keeper recovering, waiting is also reasonable.
