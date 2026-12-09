@@ -147,3 +147,18 @@ steps; spin sigmas; the attacker vs the network keeper.
   parent WmiPrvSE) so a session restart can no longer kill it. Lesson for
   future long runs: always launch detached.
 - Early-checkpoint noise expected (episode-replay history restarts).
+
+## 13:47, run86 checkpoints 1-13 (~6.5M steps after the restart; ~40M since run85 start)
+
+- Phase 1 steady 1.056-1.115 (mean ~1.085): the suspected decline did not
+  continue (run85's hourly means 1.12 -> 1.06, now ~1.085). Keep watching.
+- Attackers getting stronger: attacker vs network keeper 69-75% (run85 ~70),
+  all-neural 1v2 61-68% (run85 ~62), all-neural 2v2 60-66% (run85 57-62),
+  offside <= 0.9%. Attacker vs rules flat ~81%.
+- NEW slow drift: keeper vs rules conceded creeping up, run85 ~10.7-12 ->
+  12.4-13.5% now (each reading +-1.5). Same direction as the run82 keeper
+  drift (14.3 -> 16.5, which later reversed by itself). The keeper sees the
+  rules attacker only ~10% of the time (attacker 1:9). Watching; no action.
+- KL 0.009-0.012, ratio spikes up to 445 (bounded). Spreads: kick kappa 723
+  (flat), spin 0.320 / 0.323, power 0.185, move kappa 234.5 -> 230.7 (slide
+  continues, ~-13% since the run85 start).
