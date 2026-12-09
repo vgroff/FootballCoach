@@ -233,3 +233,8 @@ steps; spin sigmas; the attacker vs the network keeper.
   deterministic + stochastic goalkeeper_vs_rules on ckpt 70 vs 80 (single
   process, beside the live run). Run left going (nothing is lost: every
   checkpoint is kept); user notified, decision is theirs.
+- Confirmed (same 460 seeds): keeper vs rules, ckpt 70 -> ckpt 80:
+  deterministic 23.5% conceded at ckpt 80 (saves 27.0%), stochastic 13.0 ->
+  21.5% (saves 40.2 -> 30.9%). The keeper's mean policy got worse, not just
+  its sampling noise: a real regression. Recommendation to the user: restart
+  from ckpt 70 in a fresh dir with ent_move_dir_weight 4 -> ~3. Awaiting go.
