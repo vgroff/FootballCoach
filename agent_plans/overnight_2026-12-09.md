@@ -103,3 +103,13 @@ steps; spin sigmas; the attacker vs the network keeper.
   ~-17% per 50M at this rate) -- the base entropy raise. Not hurting evals;
   if it continues past ~220 it may be worth trimming ent_move_dir_weight
   (4 -> ~3) at a restart. Flag for the user, no action.
+
+## 05:00, checkpoints 36-46 (~23M steps): stable
+
+- Phase 1 dipped to 0.975-1.017 at checkpoints 37-41, then back to
+  1.08-1.15 at 42-46 (mean ~1.07): noise around the run85 level, no slide.
+- Keeper vs rules improving slowly: 11.3-12.4% conceded -> 10.7-11.7%.
+  Everything else flat (attacker vs rules 81-85%, attacker vs network keeper
+  70-72%, all-neural 59-67%, 2v2 57-60% offside <= 0.9%). KL ~0.010.
+- Spreads: kick kappa ~721 (flat), spin sigma 0.313 / 0.312, power 0.188,
+  move kappa 248 -> 244 (still sliding ~2% per hour).
