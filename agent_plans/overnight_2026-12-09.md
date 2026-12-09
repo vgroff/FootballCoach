@@ -188,3 +188,13 @@ steps; spin sigmas; the attacker vs the network keeper.
   attack keeps improving. Proposed gentle tweak: restart from the latest
   checkpoint with ent_move_dir_weight 4 -> ~3. Needs the user's go (no PPO
   relaunch without check-in); notified the user, no action taken.
+
+## 16:47, run86 checkpoints 37-47 (~23.5M steps after the restart)
+
+- Phase 1 hourly mean ~1.05 (0.979-1.096): 1.085 -> 1.07 -> 1.03 -> 1.05,
+  levelling off ~1.04-1.05 rather than falling further.
+- Defender ~8.7-9.8% conceded, keeper back to 12.2-12.8%, attacker vs rules
+  79-81%, attacker vs network keeper 70-76%, all-neural 63-67%, 2v2 61-66%
+  (offside <= 0.9%). KL ~0.0098.
+- Move kappa 222 -> 217.6 (still sliding), kick kappa 728, spin 0.327 / 0.333,
+  power 0.181. Still awaiting the user's decision on ent_move_dir_weight 4 -> 3.
