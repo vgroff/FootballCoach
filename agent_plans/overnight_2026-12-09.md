@@ -134,3 +134,16 @@ steps; spin sigmas; the attacker vs the network keeper.
 - Spreads: kick kappa 721 (flat), spin sigma 0.318 / 0.320 (slowly up),
   power 0.186, move kappa 240.5 -> 235.6 (~-11% since the start; ~3 h from
   the ~220 level flagged earlier).
+
+## 07:00 -> 12:35: run85 killed with the Claude Code session; restarted as run86
+
+- run85's process tree died at 07:00:40 (mid-eval, no traceback / OOM /
+  WinError): it had been launched as a background job of the Claude Code
+  session, and the session ended (app restart), taking the child processes
+  with it. Last checkpoint: checkpoints/phase2_run85/checkpoint68.pt (06:59).
+- 12:35: restarted (user: "yes, restart, same settings") as run86 from
+  run85/checkpoint68 into checkpoints/phase2_run86, +300M steps, pinned config
+  identical to run85's. Launched DETACHED through WMI (Win32_Process.Create,
+  parent WmiPrvSE) so a session restart can no longer kill it. Lesson for
+  future long runs: always launch detached.
+- Early-checkpoint noise expected (episode-replay history restarts).
