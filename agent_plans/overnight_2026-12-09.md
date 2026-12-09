@@ -113,3 +113,11 @@ steps; spin sigmas; the attacker vs the network keeper.
   70-72%, all-neural 59-67%, 2v2 57-60% offside <= 0.9%). KL ~0.010.
 - Spreads: kick kappa ~721 (flat), spin sigma 0.313 / 0.312, power 0.188,
   move kappa 248 -> 244 (still sliding ~2% per hour).
+
+## 06:00, checkpoints 47-57 (~28.5M steps): stable
+
+- Phase 1 1.03-1.18 (mean ~1.08), phase 2 flat (attacker vs rules 80-84%,
+  keeper 10.4-12.0%, attacker vs network keeper 69-72%, all-neural 61-64%,
+  2v2 57-62% offside <= 0.4%). KL ~0.0095. No errors.
+- Spreads: kick kappa 721 (flat), spin sigma 0.314 / 0.316, power 0.187,
+  move kappa 244 -> 240.5 (slide continues, ~-9% since the start).
