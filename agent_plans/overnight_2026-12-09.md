@@ -281,3 +281,14 @@ steps; spin sigmas; the attacker vs the network keeper.
 - No action: user chose to let run86 recover by itself last time, and it did
   (21% -> 13% in ~2.5 h). Will watch; if spikes keep recurring the restart
   with ent_move_dir_weight 4 -> ~3 is the option to raise again.
+
+## 23:50, run86 checkpoints 114-122: keeper recovered again, no spikes
+
+- Keeper vs rules conceded: 14.8, 15.0, 14.6, 13.5, 13.5, 12.6, 13.0, 12.4,
+  12.2, 12.2% -- back to pre-spike level within ~1 h (faster than last time).
+- Policy KL max 0.0213, move_dir per-head max 0.0094; direction pre-clip max
+  107 (usual 50-75). Ratio spikes 10/hour. No errors.
+- Phase 1 vs rules 0.98-1.15 (mean ~1.07, flat); attacker 80-83%; defender
+  8.3-9.1%; attacker vs network keeper 67-74%; all-neural 2v2 61-68%.
+- Spreads ckpt 122: move kappa 194.9 (sliding ~0.4/ckpt), kick kappa 729,
+  z sigma 0.063, power 0.178, spin 0.348/0.353.
