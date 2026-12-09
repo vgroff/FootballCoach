@@ -218,3 +218,18 @@ steps; spin sigmas; the attacker vs the network keeper.
   2v2 61-69% (offside <= 0.7%), attacker vs rules 80-83%.
 - KL 0.010-0.013. Move kappa 215 -> 212.4 (slide ~-2.6/h), kick kappa 719,
   spin 0.335 / 0.340, power 0.181.
+
+## 19:47, run86 checkpoints 70-80: KEEPER REGRESSION
+
+- Keeper vs rules conceded jumped: 13.0 (ckpt 70) -> 14.6 -> 18.7 -> 18-21.5%
+  (ckpts 72-80), ~4-5 SE. Everything else steady (phase 1 ~1.06, attacker vs
+  network keeper 72-77%, 2v2 62-67%).
+- Two abnormal updates: KL 0.0447 (18:54, ~ckpt 71) and 0.0653 (19:44), both
+  driven by move_dir (per-head KL 0.043 / 0.063 vs the usual ~0.008) with
+  direction-group pre-clip grad maxima 316 / 442 (usual 60-80). The keeper
+  collapse starts right after the first. Move kappa 208 (low, still sliding).
+- Rollback point: checkpoints/phase2_run86/checkpoint70.pt (keeper 13.0%).
+- Checking whether the keeper's MEAN policy degraded or only its sampling:
+  deterministic + stochastic goalkeeper_vs_rules on ckpt 70 vs 80 (single
+  process, beside the live run). Run left going (nothing is lost: every
+  checkpoint is kept); user notified, decision is theirs.
