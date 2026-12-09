@@ -250,3 +250,17 @@ steps; spin sigmas; the attacker vs the network keeper.
 - Move kappa 208 -> 204.4 (still sliding), kick kappa 718, spin 0.339 / 0.346.
 - Restart from ckpt 70 with ent_move_dir_weight 4 -> ~3 still the user's
   call; with the keeper recovering, waiting is also reasonable.
+
+## 21:50, run86 checkpoints 92-101: keeper back to pre-spike level
+
+- User chose to let run86 run on rather than roll back to ckpt 70.
+- Keeper vs rules conceded: 15.4, 15.9, 16.5, 17.2, 15.7, 14.8, then 13.3,
+  13.3, 13.3, 13.0% -- back at the ckpt-70 level (13.0%). Recovered without
+  intervention, as run82's keeper did.
+- Policy KL max 0.0147 this hour (no spikes); move_dir per-head KL ~0.007-0.008.
+  Ratio-spike lines at the usual ~10/hour.
+- Phase 1 vs rules 0.97-1.09 (mean ~1.06, flat vs last hour), attacker 81-84%,
+  defender 8.7-9.6%, all-neural 2v2 61-66%.
+- Spreads ckpt 101: move kappa 201.7 (slide slowing: 204.4 -> 201.7 in 10
+  ckpts), kick kappa 722, z sigma 0.063, power 0.179, spin 0.343/0.348.
+- No errors; process alive (started 12:35).
