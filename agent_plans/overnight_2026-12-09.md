@@ -264,3 +264,20 @@ steps; spin sigmas; the attacker vs the network keeper.
 - Spreads ckpt 101: move kappa 201.7 (slide slowing: 204.4 -> 201.7 in 10
   ckpts), kick kappa 722, z sigma 0.063, power 0.179, spin 0.343/0.348.
 - No errors; process alive (started 12:35).
+
+## 22:50, run86 checkpoints 102-113: another move_dir spike, keeper dips again
+
+- Keeper vs rules conceded kept improving to 11.5-12.6% (ckpts 102-111, better
+  than ckpt 70), then 17.0% (ckpt 112) and 15.4% (ckpt 113).
+- Cause candidate, same pattern as 18:54/19:44: an update at 22:40 with policy
+  kl 0.0908 (epoch 6), per-head move_dir KL 0.0209, direction-group pre-clip
+  norm max 214.7 (usual 50-60; 115/122 earlier this hour). Also 21:52 kl
+  0.0512 (move_dir 0.018) with no visible keeper effect.
+- Main grad clip 0%; ratio spikes 11/hour (normal).
+- Phase 1 vs rules 1.01-1.12 (mean ~1.06, flat); attacker 82-85%; defender
+  ~9%; attacker vs network keeper 72-75%; all-neural 2v2 62-66%.
+- Spreads ckpt 112: move kappa 198.5 (still sliding ~0.3/ckpt), kick kappa
+  726, z sigma 0.063, power 0.179, spin 0.345/0.350.
+- No action: user chose to let run86 recover by itself last time, and it did
+  (21% -> 13% in ~2.5 h). Will watch; if spikes keep recurring the restart
+  with ent_move_dir_weight 4 -> ~3 is the option to raise again.
