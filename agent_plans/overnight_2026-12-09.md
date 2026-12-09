@@ -208,3 +208,13 @@ steps; spin sigmas; the attacker vs the network keeper.
 - Move kappa 217.6 -> 215.0: the slide is slowing (~-2.6/h vs ~-4.6/h).
   Kick kappa 726, spin 0.331 / 0.336, power 0.181. Still awaiting the user
   on ent_move_dir_weight.
+
+## 18:47, run86 checkpoints 59-69 (~34.5M steps after the restart)
+
+- Phase 1 hourly mean back up to ~1.08 (1.013-1.118): 1.03 -> 1.05 -> 1.08.
+- Attacker vs network keeper rising: 72-78.5% (was ~70-72 for most of run85):
+  the attacker drop seen after the refit (cross-play -4 pts) is being trained
+  back. Keeper vs rules 12.0-13.0%, defender 8.5-9.6%, all-neural 61-67%,
+  2v2 61-69% (offside <= 0.7%), attacker vs rules 80-83%.
+- KL 0.010-0.013. Move kappa 215 -> 212.4 (slide ~-2.6/h), kick kappa 719,
+  spin 0.335 / 0.340, power 0.181.
