@@ -383,3 +383,11 @@ steps; spin sigmas; the attacker vs the network keeper.
 - Not relaunched: waiting for the user (no PPO without check-in).
   Restart option: from checkpoint202 into a fresh dir phase2_run87, same
   settings, launched detached via WMI.
+
+## 10:53 (12-10), run87 launched (user's go)
+
+- From checkpoints/phase2_run86/checkpoint202.pt into checkpoints/phase2_run87,
+  same command line as run86 (phase 2, mix 1:0.35,2:0.65, total 300M),
+  detached via WMI (parent WmiPrvSE.exe). Log: scratchpad ppo_run87.log.
+- Pinned ai_config.json identical to run86's. First step 4,385,310,844 at
+  ~10.2k steps/s; immobile eval 100%. No errors.
