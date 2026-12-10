@@ -524,3 +524,15 @@ steps; spin sigmas; the attacker vs the network keeper.
 - No action taken; raised with the user (options: keep watching / deterministic
   comparison vs a run86 ckpt from the 1.14 hours / raise the phase-1 share in
   a fresh run dir).
+
+## 22:55 (12-10), run87 checkpoints 122-132: phase 1 partly back
+
+- Phase 1 vs rules 0.97-1.09, mean 1.040 (after 1.00 and 1.01). Last 3 h
+  mean ~1.02 -- still a little below the ~1.06 baseline; user's call on the
+  options raised at 21:55 still pending.
+- Attacker 79.8-83.3% (back from 83-85), attacker vs network keeper
+  70.2-73.9%, all-neural 2v2 65.9-74.8%, keeper 12.2-13.7%, defender 8.0-9.3%.
+- Policy KL max 0.0185; per-head max move_dir 0.0083, kick_dir 0.088,
+  kick_power 0.030. Direction pre-clip max 54. Ratio spikes 11. No errors.
+- Spreads ckpt 132: move kappa 146.5, kick kappa 732 (easing), z sigma 0.067,
+  power 0.166, spin 0.397/0.402.
