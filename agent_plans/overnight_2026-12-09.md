@@ -391,3 +391,15 @@ steps; spin sigmas; the attacker vs the network keeper.
   detached via WMI (parent WmiPrvSE.exe). Log: scratchpad ppo_run87.log.
 - Pinned ai_config.json identical to run86's. First step 4,385,310,844 at
   ~10.2k steps/s; immobile eval 100%. No errors.
+
+## 11:55 (12-10), run87 checkpoints 1-12: normal start
+
+- Phase 1 vs rules 1.02-1.13, mean ~1.06 (a bit below run86's last 3 h,
+  ~1.09-1.14; early checkpoints after a restart are noisy). Attacker 80-84%,
+  keeper 12.6-13.7%, defender 8.0-9.8%, attacker vs network keeper 67-72%,
+  all-neural 2v2 63-68%.
+- Policy KL max 0.0266; per-head max move_dir 0.0104, kick_dir 0.072,
+  kick_power 0.020 (no spikes). Direction pre-clip max 74. Ratio spikes 12.
+  No errors.
+- Spreads ckpt 12: move kappa 169.7, kick kappa 741, z sigma 0.065, power
+  0.173, spin 0.369/0.373.
