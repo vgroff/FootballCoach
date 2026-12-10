@@ -505,3 +505,22 @@ steps; spin sigmas; the attacker vs the network keeper.
   kick_power 0.026. Direction pre-clip max 116. Ratio spikes 11. No errors.
 - Spreads ckpt 110: move kappa 149.2 (172 at run87 start, 265 at run85
   start), kick kappa 739, z sigma 0.066, power 0.166, spin 0.391/0.398.
+
+## 21:55 (12-10), run87 checkpoints 111-121: second low phase-1 hour
+
+- Phase 1 vs rules 0.96-1.07, mean 1.013 -- second hour in a row near 1.00
+  (20:00 1.00, 21:00 1.01). Last 22 evals mean ~1.006 vs the ~1.06 the run
+  held for ~44 h: ~0.05 lower, ~2.5-3 sem. Treating as a real (small) decline.
+  Outcome mix: opponent reaches its box in ~308/920 episodes vs ~299 before.
+- Phase 2 meanwhile at its best: attacker vs rules 82.6-85.4%, attacker vs
+  network keeper 70.9-75.4% (up from ~69-71), all-neural 2v2 65.7-71.7%;
+  keeper 12.4-13.5%, defender 8.5-9.3%. Looks like phase 2 gaining at phase 1's
+  expense (mix is 1:0.35, 2:0.65) -- untested idea.
+- Policy KL max 0.0708; one update at 21:48 with kick_dir 0.102 / kick_power
+  0.039 / move_dir 0.018 (above usual, far below the 0.37 spikes). Direction
+  pre-clip max 167. Ratio spikes 11. No errors.
+- Spreads ckpt 121: move kappa 147.4, kick kappa 740, z sigma 0.067, power
+  0.166, spin 0.395/0.399.
+- No action taken; raised with the user (options: keep watching / deterministic
+  comparison vs a run86 ckpt from the 1.14 hours / raise the phase-1 share in
+  a fresh run dir).
