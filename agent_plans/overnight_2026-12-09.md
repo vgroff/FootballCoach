@@ -362,3 +362,24 @@ steps; spin sigmas; the attacker vs the network keeper.
 - Spreads ckpt 191: move kappa 175.3, kick kappa 729, z sigma 0.065, power
   0.1745, spin 0.365/0.370. Move kappa has slid 236 -> 175 over run86 (~0.5
   per ckpt early, ~0.3 now); no eval sign of harm so far.
+
+## 10:50 (12-10), run86 killed by a Windows Update reboot at 06:46
+
+- System event 1074: TrustedInstaller initiated a restart, "Operating System:
+  Upgrade (Planned)" at 06:46:18. The trainer's worker pipes broke (EOFError
+  tracebacks in all SpawnProcess workers); last checkpoint
+  checkpoints/phase2_run86/checkpoint202.pt (06:44, ~4.37B steps). The
+  session's hourly watchdog did not fire 06:47-10:41 (machine restarting /
+  session idle), so this was only noticed at 10:47.
+- Final hour (ckpts 192-202), before the reboot:
+  - Second kick_dir KL spike at 05:55: kick_dir 0.3645, kick_power 0.035,
+    policy kl 0.056 (first one 00:52, 0.377). Both single updates.
+  - This time a visible dip followed: attacker vs rules 83.9/80.9 -> 77.0,
+    78.0, 77.4, 80.2, 78.5, 77.6 -> 81.7, 81.3 (recovering); all-neural 2v2
+    65 -> 56.7/56.3 -> 63-65. Keeper 11.5-12.6% (unaffected), defender
+    8.5-9.8%, phase 1 1.02-1.19 (mean ~1.09).
+  - Spreads ckpt 202: move kappa 172.1, kick kappa 736.4 (was ~729; +1% after
+    the spike), z sigma 0.065, power 0.175, spin 0.367/0.373.
+- Not relaunched: waiting for the user (no PPO without check-in).
+  Restart option: from checkpoint202 into a fresh dir phase2_run87, same
+  settings, launched detached via WMI.
