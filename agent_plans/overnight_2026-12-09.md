@@ -490,3 +490,18 @@ steps; spin sigmas; the attacker vs the network keeper.
   kick_power 0.023. Direction pre-clip max 67. Ratio spikes 11. No errors.
 - Spreads ckpt 99: move kappa 152.2, kick kappa 736, z sigma 0.066, power
   0.165, spin 0.387/0.394.
+
+## 20:55 (12-10), run87 checkpoints 100-110: phase 1 low hour (1.00)
+
+- Phase 1 vs rules 0.97-1.07, mean ~1.00 -- the lowest hourly mean of
+  run85/86/87 (win 60.3%, opponent box possession 309/920 vs ~298 usual).
+- Context, hourly means since run85 start (2026-12-09 01:00): 1.04-1.14, mostly
+  1.05-1.08; one 1.03 hour at 16:00 today was followed by 1.06-1.07. So a
+  single ~2-sem low hour, not yet a trend. Bigger picture: phase 1 has been
+  flat at ~1.06 for ~44 h -- PPO isn't improving it, just holding it.
+- Phase 2 fine: attacker 81-86%, keeper 11.7-12.8%, defender 8.3-9.3%,
+  attacker vs network keeper 69-73%, all-neural 2v2 63.5-70%.
+- Policy KL max 0.0202; per-head max move_dir 0.0104, kick_dir 0.074,
+  kick_power 0.026. Direction pre-clip max 116. Ratio spikes 11. No errors.
+- Spreads ckpt 110: move kappa 149.2 (172 at run87 start, 265 at run85
+  start), kick kappa 739, z sigma 0.066, power 0.166, spin 0.391/0.398.
