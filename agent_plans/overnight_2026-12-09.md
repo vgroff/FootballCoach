@@ -303,3 +303,17 @@ steps; spin sigmas; the attacker vs the network keeper.
 - Spreads ckpt 134: move kappa 190.8 (~0.35/ckpt slide continues), kick
   kappa 731, z sigma 0.0635, power 0.178, spin 0.351/0.356 (spin slowly
   widening).
+
+## 01:50 (12-10), run86 checkpoints 135-145: one kick_dir KL spike, no visible effect
+
+- New: update at 00:52 with policy kl 0.0542 driven by kick_dir per-head KL
+  0.377 (usual 0.04-0.06; first kick_dir value above 0.12 in all 213 updates of
+  run85+run86). kick_power 0.040 (usual ~0.017), move_dir 0.0098 (normal),
+  direction pre-clip max 55 (normal). Single update; next ones normal.
+- No visible effect: attacker vs rules 79.8-83.0% (flat), phase 1 0.97-1.15
+  (mean ~1.07), keeper 11.7-13.0%, defender 7.6-8.9%, attacker vs network
+  keeper 70-76%, all-neural 2v2 61-67%.
+- Spreads ckpt 145: move kappa 187.2 (slide continues), kick kappa 729 (flat),
+  z sigma 0.064, power 0.178, spin 0.356/0.359. Ratio spikes 11/hour. No errors.
+- Not investigated further yet (would need the rollout rows, which aren't
+  saved); worth a look if kick_dir spikes recur.
