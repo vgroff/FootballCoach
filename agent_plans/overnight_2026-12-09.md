@@ -447,3 +447,16 @@ steps; spin sigmas; the attacker vs the network keeper.
   kick_power 0.023. Direction pre-clip max 100. Ratio spikes 11. No errors.
 - Spreads ckpt 55: move kappa 160.1, kick kappa 741, z sigma 0.066, power
   0.168, spin 0.380/0.384.
+
+## 16:55 (12-10), run87 checkpoints 56-66: phase 1 soft hour
+
+- Phase 1 vs rules 0.99-1.06, mean ~1.02 -- lowest hourly mean since run86's
+  evening (run87 hourly means: 1.06, 1.12, 1.08, 1.11, 1.06, 1.02). About 1.5
+  sem of an hourly mean below the run87 average; watching, not acting. If the
+  next hour is also ~1.02 or lower, it's a real drift and goes to the user.
+- Keeper 12.8-13.9% (a touch higher), attacker 80.9-83.3%, defender
+  8.3-9.3%, attacker vs network keeper 66.5-71%, all-neural 2v2 62.6-67.4%.
+- Policy KL max 0.0123; per-head max move_dir 0.0072, kick_dir 0.067,
+  kick_power 0.025. Direction pre-clip max 79. Ratio spikes 11. No errors.
+- Spreads ckpt 66: move kappa 158.7, kick kappa 744, z sigma 0.066, power
+  0.167, spin 0.382/0.386.
