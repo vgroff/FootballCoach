@@ -328,3 +328,15 @@ steps; spin sigmas; the attacker vs the network keeper.
   (clip at 4 absorbed it). Ratio spikes 12/hour. No errors.
 - Spreads ckpt 157: move kappa 184.6 (slide continues ~0.25/ckpt), kick kappa
   728, z sigma 0.064, power 0.177, spin 0.358/0.363.
+
+## 03:50 (12-10), run86 checkpoints 158-168: phase 1 up
+
+- Phase 1 vs rules 1.02-1.22, mean ~1.12 (up from ~1.06-1.07 for the last
+  5 h; back to run85's early level). Attacker 81-85% (slightly up), keeper
+  12.0-13.3%, defender 8.0-8.7%, attacker vs network keeper 70-78%,
+  all-neural 2v2 63-67%.
+- Policy KL max 0.0405 (per-head max move_dir 0.0156, kick_dir 0.080,
+  kick_power 0.023 -- none spiking); direction pre-clip max 114. Ratio spikes
+  11/hour. No errors.
+- Spreads ckpt 168: move kappa 181.5 (~0.3/ckpt), kick kappa 728, z sigma
+  0.0646, power 0.177, spin 0.361/0.365.
