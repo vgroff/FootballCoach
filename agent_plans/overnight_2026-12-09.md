@@ -563,3 +563,24 @@ steps; spin sigmas; the attacker vs the network keeper.
   kick_power 0.028. Direction pre-clip max 62. Ratio spikes 11. No errors.
 - Spreads ckpt 154: move kappa 143.4, kick kappa 726, z sigma 0.067, power
   0.165, spin 0.404/0.409.
+
+## 01:55 (12-11), run87 checkpoints 155-164: slow drift in phase 1 and keeper
+
+- Phase 1 vs rules 1.00-1.04, mean 1.020. run87 hourly means: 1.06, 1.12,
+  1.08, 1.11, 1.06, 1.03, 1.06, 1.07, 1.06, 1.00, 1.01, 1.04, 1.05, 1.06, 1.02.
+  First 6 h mean ~1.08, last 6 h ~1.03: a slow ~0.05 slide over ~15 h, with
+  noise on top (so 23:55's "transient" call was too quick; it's a slow drift,
+  not a step).
+- Keeper vs rules 13.3-14.6%, mean ~13.9 (hourly ~12.5 earlier in run87 ->
+  14.0, 13.6, 13.9 the last 3 h): slow drift up too, no KL spike behind it.
+- Attacker vs rules 82.8-85.0% (up), attacker vs network keeper 69-72%,
+  all-neural 2v2 64-69%, defender 8.0-9.3%. Defending roles (phase-1 defence,
+  keeper) slipping while the attacker gains -- consistent with the earlier
+  untested idea of phase 2 attack gaining at the others' expense.
+- Policy KL max 0.0123; per-head max move_dir 0.0066, kick_dir 0.077,
+  kick_power 0.023. Direction pre-clip max 56. Ratio spikes 10. No errors.
+- Spreads ckpt 164: move kappa 141.6, kick kappa 727, z sigma 0.067, power
+  0.165, spin 0.407/0.412.
+- No action (no PPO changes without the user). For the user in the morning:
+  same options as 21:55 (seeded det comparison vs run86 ckpt ~165 / larger
+  phase-1 share / keep going).
