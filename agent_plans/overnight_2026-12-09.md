@@ -638,3 +638,17 @@ steps; spin sigmas; the attacker vs the network keeper.
   kick_power 0.027. Direction pre-clip max 57. Ratio spikes 11. No errors.
 - Spreads ckpt 208: move kappa 135.7 (slide slowing, ~0.1/ckpt), kick kappa
   734, z sigma 0.068, power 0.162, spin 0.416/0.423.
+
+## 18:55 (12-11), run87 killed by another Windows Update reboot at 06:12
+
+- System event 1074 at 06:12:05: MoUsoCoreWorker.exe (Windows Update
+  orchestrator) initiated a restart on behalf of SYSTEM. Same failure as run86
+  (worker pipes broke, EOFError tracebacks). Last checkpoint
+  checkpoints/phase2_run87/checkpoint211.pt (06:08).
+- The session's hourly watchdog did not fire between 05:55 and 18:55, so this
+  was only noticed now (~12.7 h lost).
+- State at death (ckpts 198-211): phase 1 ~1.04 (slightly below run87's early
+  ~1.08), phase 2 strong (attacker 84-86%, keeper ~12.7%, defender ~8%), no KL
+  spikes, move kappa 135.7.
+- Not relaunched: needs the user's go. Windows Update needs pausing or active
+  hours set, or it will keep killing overnight runs.
