@@ -584,3 +584,14 @@ steps; spin sigmas; the attacker vs the network keeper.
 - No action (no PPO changes without the user). For the user in the morning:
   same options as 21:55 (seeded det comparison vs run86 ckpt ~165 / larger
   phase-1 share / keep going).
+
+## 02:55 (12-11), run87 checkpoints 165-176: quiet, keeper back
+
+- Phase 1 vs rules 0.98-1.09, mean 1.029 (still in the ~1.02-1.04 band of the
+  last 7 h, vs ~1.08 early in run87). Keeper back to 12.8-13.5%, mean 13.05.
+  Attacker 83.0-85.4%, attacker vs network keeper 69-73.5%, all-neural 2v2
+  64.6-71.1%, defender 8.3-9.1%.
+- Policy KL max 0.0132; per-head max move_dir 0.0067, kick_dir 0.083,
+  kick_power 0.025. Direction pre-clip max 112. Ratio spikes 12. No errors.
+- Spreads ckpt 176: move kappa 139.5, kick kappa 729, z sigma 0.067, power
+  0.164, spin 0.410/0.415.
