@@ -595,3 +595,22 @@ steps; spin sigmas; the attacker vs the network keeper.
   kick_power 0.025. Direction pre-clip max 112. Ratio spikes 12. No errors.
 - Spreads ckpt 176: move kappa 139.5, kick kappa 729, z sigma 0.067, power
   0.164, spin 0.410/0.415.
+
+## 03:55 (12-11), run87 checkpoints 177-186: phase 1 decline now clear
+
+- Phase 1 vs rules 0.87-1.04, mean 0.978 (two evals at 0.874 / 0.906, the
+  lowest single values of run85-87). run87 hourly means: ~1.08 over the first
+  6 h -> 1.00-1.05 -> 0.98 now. Outcome mix: opponent reaches its box in
+  304-328/920 episodes (baseline ~298), own box 533-565 (baseline ~565).
+  Phase-1 vs immobile now mostly 19/20 (one recurring timeout), was 20/20.
+- Phase 2 unaffected or better: attacker 82.4-85.9%, keeper 11.7-13.0%
+  (mean 12.3), defender 8.0-8.9%, attacker vs network keeper 68.7-74.3%,
+  all-neural 2v2 66.7-70.9%.
+- Policy KL max 0.0156; per-head max move_dir 0.0082, kick_dir 0.084,
+  kick_power 0.027. Direction pre-clip max 76. Ratio spikes 10. No errors.
+- Spreads ckpt 186: move kappa 137.9, kick kappa 731, z sigma 0.068, power
+  0.163, spin 0.414/0.416.
+- Tried to launch the deterministic phase-1 comparison (scratchpad
+  compare_p1.py, 4 workers: run86 ckpt170 vs run87 ckpt60 vs run87 ckpt186);
+  the permission system blocked it while the user is away, so not run. No
+  training changes. Decision for the user.
