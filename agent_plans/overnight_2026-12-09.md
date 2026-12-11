@@ -614,3 +614,16 @@ steps; spin sigmas; the attacker vs the network keeper.
   compare_p1.py, 4 workers: run86 ckpt170 vs run87 ckpt60 vs run87 ckpt186);
   the permission system blocked it while the user is away, so not run. No
   training changes. Decision for the user.
+
+## 04:55 (12-11), run87 checkpoints 187-197: phase 1 partly back again
+
+- Phase 1 vs rules 0.99-1.07, mean 1.032 (after 0.978); opponent box mean
+  305/920. Still below run87's first-6-h ~1.08 -- the slow slide stands, the
+  0.87/0.91 evals last hour were the noisy low end of it.
+- Phase 2 strong: attacker 83.7-87.0%, attacker vs network keeper 69.6-76.3%
+  (best so far), all-neural 2v2 67-70%, keeper 11.5-12.8% (mean 12.4),
+  defender 8.5-9.1%.
+- Policy KL max 0.0204; per-head max move_dir 0.0099, kick_dir 0.072,
+  kick_power 0.025. Direction pre-clip max 71. Ratio spikes 11. No errors.
+- Spreads ckpt 197: move kappa 136.3, kick kappa 733, z sigma 0.068, power
+  0.163, spin 0.415/0.420.
