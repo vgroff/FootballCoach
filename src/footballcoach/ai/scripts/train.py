@@ -1005,6 +1005,9 @@ def main() -> None:
         distill_pretrain(trainer, phase_id=args.phase, checkpoint_path=_dp_ckpt)
         log.info(f"--distill-pretrain-only: done, checkpoint saved to {_dp_ckpt}, exiting.")
         return
+    # Episodes that PLAY the pass teacher's kicks record the network's own action: refit data only.
+    from footballcoach.ai.bc.role_experts import check_no_played_pass_teacher
+    check_no_played_pass_teacher()
 
     if args.ppg_refit_only:
         # Ad-hoc "starting from a decent checkpoint" use case -- reuses every

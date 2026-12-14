@@ -213,16 +213,28 @@ class RulesExpert:
 
 def pass_teacher_config(phase_config_key: str) -> Optional[dict]:
     """curriculum.<phase>.pass_teacher (off when absent / null): {"model":
-    path, "margin", "pessimism", "min_receive_prob"}, see PassModelExpert."""
+    path, "margin", "pessimism", "min_receive_prob", "max_pitch_deg",
+    "players", "play_prob"}, see PassModelExpert."""
     from footballcoach.ai.config import load_ai_config
     cfg = ((load_ai_config().get("curriculum") or {}).get(phase_config_key) or {}).get("pass_teacher")
     if not cfg:
         return None
     cfg = {k: v for k, v in cfg.items() if not k.startswith("_")}
-    unknown = set(cfg) - {"model", "margin", "pessimism", "min_receive_prob"}
+    unknown = set(cfg) - {"model", "margin", "pessimism", "min_receive_prob", "max_pitch_deg", "players", "play_prob"}
     if unknown or "model" not in cfg:
         raise ValueError(f"{phase_config_key}.pass_teacher: needs 'model'; unknown key(s) {sorted(unknown)}")
     return cfg
+
+
+def check_no_played_pass_teacher() -> None:
+    """Raise if any curriculum phase plays the pass teacher's kicks
+    (pass_teacher.play_prob > 0): only the distill refit may run like that."""
+    from footballcoach.ai.config import load_ai_config
+    for key, phase in (load_ai_config().get("curriculum") or {}).items():
+        teacher = phase.get("pass_teacher") if isinstance(phase, dict) else None
+        if teacher and float(teacher.get("play_prob") or 0.0) > 0.0:
+            raise ValueError(f"curriculum.{key}.pass_teacher.play_prob > 0 is for --distill-pretrain-only: the recorded "
+                             "actions would not be the ones played. Set pass_teacher to null for PPO.")
 
 
 class PassModelExpert(RulesExpert):
@@ -231,17 +243,46 @@ class PassModelExpert(RulesExpert):
     When it prefers a pass by ``margin`` while the teammate is onside, the label
     is that kick, marked with the ``pass_`` head; otherwise the label is invalid
     (the refit keeps its network teacher on those rows). Off the ball and in
-    trials without a teammate: the rules AI's own label, unchanged."""
+    trials without a teammate: the rules AI's own label, unchanged.
 
-    def __init__(self, rules_ai, opening_order, player, cfg: dict) -> None:
+    ``players`` (ids, default all attackers): who gets pass labels; the model
+    was trained on the opening carrier ("attacker") only. The others keep the
+    network teacher on the ball (invalid label).
+
+    ``play`` (rolled per episode by role_env from ``play_prob``): the labelled
+    kick is also PLAYED instead of the network's own (``override_gating``, a
+    NeuralPlayerAI.gating_override), so the teammate meets real passes to run
+    onto while the network cannot pass yet. Refit only: the recorded action is
+    the network's, so PPO must never see such episodes (train.py refuses)."""
+
+    def __init__(self, rules_ai, opening_order, player, cfg: dict, play: bool = False) -> None:
         super().__init__(rules_ai, opening_order, player)
         self._cfg = cfg
+        self.play = play
+        self._kick: Optional[dict] = None    # the last decision's wanted pass
+
+    def override_gating(self, gating) -> None:
+        """In place: this decision's kick becomes the wanted pass, if any."""
+        if not self.play or self._kick is None:
+            return
+        import math
+
+        import numpy as np
+        k, c = self._kick, math.cos(self._kick["pitch"])
+        gating.kick_this_tick = True
+        gating.kick_direction = np.array([c * math.cos(k["yaw"]), c * math.sin(k["yaw"]), math.sin(k["pitch"])],
+                                         dtype=np.float32)
+        gating.kick_power_fraction = k["power"]
+        gating.kick_spin_coeffs = None       # no spin
 
     def label(self, player: "Player", match: "Match") -> "BCLabel":
         label = super().label(player, match)   # always asked: its memory follows the episode
+        self._kick = None
         if match.ball.possessed_by != player.player_id:
             return label
-        kick = self._pass(player, match)
+        wanted_of = self._cfg.get("players")
+        kick = self._pass(player, match) if wanted_of is None or player.player_id in wanted_of else None
+        self._kick = kick
         if kick is None:
             from footballcoach.ai.ppo.bc import BCLabel
             return BCLabel.invalid()
@@ -268,7 +309,7 @@ class PassModelExpert(RulesExpert):
             {"carrier": player, "mate": mates[0], "defender": outfield[0], "keeper": keepers[0]},
             attacking_direction_sign(player.team), beyond, match.time_s, match.pitch.half_length, match.pitch.half_width,
             np.random.default_rng(seed), margin=float(c.get("margin", 0.1)), pessimism=float(c.get("pessimism", 1.0)),
-            min_receive_prob=float(c.get("min_receive_prob", 0.0)))
+            min_receive_prob=float(c.get("min_receive_prob", 0.0)), max_pitch_deg=c.get("max_pitch_deg"))
 
     @staticmethod
     def _pass_label(player, match, kick: dict) -> "BCLabel":

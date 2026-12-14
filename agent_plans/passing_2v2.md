@@ -75,6 +75,27 @@ teacher (`attach_pass_targets`), the carrier's other decisions weigh 4x, spin is
 Cycle 2 in 100 "hard" matches (`diag.py`): 5 goals (baseline 43.9%, from 800 matches); kicks in 35% of the wanted, 20% of the not-wanted
 and 22% of the B-offside decisions; 38 of the 45 kicks on wanted passes went to the defender or keeper, 3 to B. Cycle 3 was not played out.
 
-Untested guesses: (a) the teacher switches between flat passes and chips (label pitch quartiles 4 / 18 / 36 deg), so an unsure network aims
-in between, which is easy to cut out -> a flat-only teacher, or passes scored under the student's own aim error; (b) lr 1.5e-4 causes the
-drift. Next check for (a): on the stored states, value and learnability of those teacher variants.
+# Part 5: why run89 failed: B, not A's aim
+`learn.py` (1500 stored states): flat-only passes (<= 4 deg) keep ~95% of the teacher's value (mean lead 0.053 vs 0.056) and the label becomes
+repeatable (redraw 90%: 2.7 deg vs 14). But a 12 deg height miss costs almost nothing by the model (0.71 -> 0.70), so height does NOT explain
+the lost passes. The KL does punish height (sigma_z 0.0675: 12 deg = ~5 nats, 5 deg of yaw = ~3), so a weak height loss is ruled out too.
+
+`cross.py`, "hard", 200 matches per row: who makes the pass (learned / teacher's exact kick) x who makes B's run:
+
+| network | A's pass | B's run | goals | B first on the ball, of passes |
+|---|---|---|---|---|
+| run89 cycle 3 | learned | network | 2% | 7% |
+| run89 cycle 3 | teacher | network | 2% | 9% |
+| run89 cycle 3 | learned | rules | 20% | 77% |
+| run89 cycle 3 | teacher | rules | 24% | 89% |
+| run87 | own play | network | 37% | 0% |
+| run87 | teacher | rules | **60%** | 90% |
+| run87 | teacher, flat only | rules | **56%** | 92% |
+
+Training tiers, run87: own play 68%, flat teacher + rules B 74%. So A had mostly learned to pass; B did not run onto the ball, and A gave up
+his own shots for those passes (first kick not at goal in 185 of 200 matches, run87 118: `solo.py`). Causes found in the code: B hardly ever
+sees a real pass in the student's own rollouts; his run was taught with the soft cosine loss; and the pass teacher also labelled B on the
+ball, where the pass model was never trained (a likely, untested reason for the worse finishing after a received pass: 34% vs 62%).
+
+**run90**: half the 2v2 episodes PLAY the teacher's passes (`pass_teacher.play_prob`, refit only, PPO refuses it), the run goes through the KL
+(`role_bc_kl_weight`), flat passes only, pass labels for A only, lr 7e-5, carrier's no-pass rows weigh 8x. Result: to be added.

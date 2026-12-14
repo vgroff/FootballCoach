@@ -243,10 +243,17 @@ class RoleScenarioEnv(ScenarioEnv):
         for pid in self.secondary_player_ids:
             self._sec_ema[pid].reset()
         self._bc_source_of_player = {}
+        # pass_teacher.play_prob: this episode PLAYS the teacher's passes (never
+        # with pinned controllers, i.e. in an eval).
+        play_prob = float((self._pass_teacher or {}).get("play_prob") or 0.0)
+        pass_play = False
+        if play_prob > 0.0 and not self.controller_overrides:
+            pass_play = (random.Random(f"pass_play:{seed}") if seed is not None else self.rng).random() < play_prob
         for pid in neural:
             player = match.player_by_id(pid)
             ema = self._ema if pid == self.trainee_player_id else self._sec_ema[pid]
             source = self._bc_source_of_role.get(self.roles[pid], 0)
+            gating_override = None
             self._bc_source_of_player[pid] = source
             if source:
                 # The role's rules AI and its opening order, as the scenario
@@ -256,7 +263,9 @@ class RoleScenarioEnv(ScenarioEnv):
                 # with a teammate is taught his passes by the pass model.
                 has_mate = sum(r == self.roles[pid] for r in self.episode_roles.values()) > 1
                 if self._pass_teacher is not None and self.roles[pid] == "attacker" and has_mate:
-                    label_fn = PassModelExpert(player.ai, player.current_order, player, self._pass_teacher).label
+                    expert = PassModelExpert(player.ai, player.current_order, player, self._pass_teacher,
+                                             play=pass_play)
+                    label_fn, gating_override = expert.label, (expert.override_gating if pass_play else None)
                 else:
                     label_fn = RulesExpert(player.ai, player.current_order, player).label
             else:
@@ -270,6 +279,7 @@ class RoleScenarioEnv(ScenarioEnv):
                 bc_label_fn=label_fn,
                 task_phase=self.phase,
             )
+            player.ai.gating_override = gating_override
             # The scenario's scripted opening order belongs to the rules AI.
             player.current_order = None
 

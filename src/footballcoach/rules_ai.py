@@ -1553,6 +1553,10 @@ class NeuralPlayerAI(PlayerAI):
         # every caller that doesn't need one (pure PPO fine-tuning phases,
         # eval, etc).
         self.bc_label_fn = bc_label_fn
+        # Optional Callable[[GatingResult], None]: edits the decision about to
+        # be applied, in place (role_experts.PassModelExpert.override_gating).
+        # last_transition still records the network's own action.
+        self.gating_override = None
 
     def reset(self) -> None:
         self._ticks_since_decision = self.decision_interval_ticks
@@ -1720,6 +1724,8 @@ class NeuralPlayerAI(PlayerAI):
 
         slot_player_ids = [None] * MAX_OTHER_PLAYERS  # safe default; NeuralPlayerAI does not need target resolution
         gating = select_action(decision_probs, exec_phys, target_slots)
+        if self.gating_override is not None:
+            self.gating_override(gating)
         self._last_gating = gating  # cache so between-decision ticks can re-apply direction/speed
         self._kick_count_at_decision = player.kick_count
         # A fresh decision opens a new opportunity interval (read by ScenarioEnv at the end of the

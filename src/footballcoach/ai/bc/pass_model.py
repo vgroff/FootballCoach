@@ -96,9 +96,13 @@ class PassModel:
     @torch.no_grad()
     def choose(self, players: dict, sign: int, beyond_line_m: float, time_s: float, half_length: float,
                half_width: float, rng: np.random.Generator, *, margin: float, pessimism: float = 1.0,
-               min_receive_prob: float = 0.0, n_samples: int = 1500) -> Optional[dict]:
+               min_receive_prob: float = 0.0, n_samples: int = 1500,
+               max_pitch_deg: Optional[float] = None) -> Optional[dict]:
         """The preferred kick {"yaw", "pitch", "power", "p_goal", "p_receive",
-        "p_own"} (world yaw), or None to leave the carrier to his own play."""
+        "p_own"} (world yaw), or None to leave the carrier to his own play.
+        ``max_pitch_deg``: only kicks up to this elevation (None = flat ones and
+        chips up to 40 deg): flat-only keeps ~95% of the value and the label no
+        longer jumps between two kinds of pass (agent_plans/passing_2v2.md)."""
         sf, frame = state_features(players, sign, beyond_line_m, time_s, half_length)
         p_own = float(torch.stack([torch.sigmoid(m(torch.tensor(sf)[None])) for m in self.own_nets]).mean())
         mate, me = players["mate"].position, players["carrier"].position
@@ -108,8 +112,13 @@ class PassModel:
         ux, uy = ux / n, uy / n
         ahead, side = rng.uniform(-3, 18, n_samples), rng.uniform(-8, 8, n_samples)
         yaw = np.arctan2(mate.y + ahead * uy + side * ux - me.y, mate.x + ahead * ux - side * uy - me.x)
-        pitch = np.radians(np.where(rng.random(n_samples) < .65, rng.uniform(0, 4, n_samples),
-                                    rng.uniform(8, 40, n_samples)))
+        if max_pitch_deg is None:
+            max_pitch = .7
+            pitch = np.radians(np.where(rng.random(n_samples) < .65, rng.uniform(0, 4, n_samples),
+                                        rng.uniform(8, 40, n_samples)))
+        else:
+            max_pitch = math.radians(max_pitch_deg)
+            pitch = rng.uniform(0, max_pitch, n_samples)
         power = rng.uniform(.12, .85, n_samples)
         state = np.append(sf, 1.0).astype(np.float32)   # 1 = the receiver's run is rules-driven
 
@@ -128,7 +137,7 @@ class PassModel:
         top = np.argsort(-goal)[:40]
         k = len(top) * 10
         yaw = np.concatenate([yaw[top], np.repeat(yaw[top], 10) + rng.normal(0, .05, k)])
-        pitch = np.concatenate([pitch[top], np.clip(np.repeat(pitch[top], 10) + rng.normal(0, .04, k), 0, .7)])
+        pitch = np.concatenate([pitch[top], np.clip(np.repeat(pitch[top], 10) + rng.normal(0, .04, k), 0, max_pitch)])
         power = np.concatenate([power[top], np.clip(np.repeat(power[top], 10) * np.exp(rng.normal(0, .12, k)), .1, .9)])
         goal, receive = score(yaw, pitch, power)
         b = int(goal.argmax())

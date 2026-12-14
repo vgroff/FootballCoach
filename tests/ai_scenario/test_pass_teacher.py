@@ -112,3 +112,62 @@ def test_pass_rows_get_the_pass_kick_as_their_kl_target():
     assert d["anchor"]["kick_direction"][0].tolist() == pytest.approx([1.0, 0.0, 0.75], abs=1e-5)   # z = tan(pitch)
     assert 0.03 + 0.97 * torch.sigmoid(d["anchor"]["kick_power"][0]).item() == pytest.approx(0.515, abs=1e-4)
     assert d["anchor"]["kick_power"][1].item() == 9.0 and d["anchor"]["move_logit"].eq(1).all()
+
+
+def test_flat_only_passes_and_player_restriction(tmp_path):
+    m = _match()
+    path = _model_file(tmp_path, m, 3.0, -3.0)
+    a, ex = _expert(m, path, max_pitch_deg=4.0)
+    assert 0.0 <= ex.label(a, m).kick_direction[2] <= math.sin(math.radians(4.0)) + 1e-6
+    a, ex = _expert(m, path, players=["attacker_2"])
+    assert not ex.label(a, m).valid
+
+
+def test_the_wanted_pass_is_played_only_when_asked(tmp_path):
+    from types import SimpleNamespace
+    m = _match()
+    path = _model_file(tmp_path, m, 3.0, -3.0)
+    for play in (False, True):
+        a = m.player_by_id("attacker")
+        ex = PassModelExpert(a.ai, a.current_order, a, {"model": path, "margin": 0.1}, play=play)
+        lab = ex.label(a, m)
+        g = SimpleNamespace(kick_this_tick=False, kick_direction=None, kick_power_fraction=0.0, kick_spin_coeffs=np.ones(2))
+        ex.override_gating(g)
+        assert g.kick_this_tick is play
+        if play:
+            assert np.allclose(g.kick_direction, lab.kick_direction) and g.kick_power_fraction == lab.kick_power_fraction
+            assert g.kick_spin_coeffs is None
+
+
+def test_ppo_refuses_played_teacher_passes(monkeypatch):
+    from footballcoach.ai import config
+    from footballcoach.ai.bc import role_experts
+    cfg = {"curriculum": {"_comment": "x", "phase2": {"pass_teacher": {"model": "m", "play_prob": 0.5}}}}
+    monkeypatch.setattr(config, "load_ai_config", lambda *a, **k: cfg)
+    with pytest.raises(ValueError, match="play_prob"):
+        role_experts.check_no_played_pass_teacher()
+    cfg["curriculum"]["phase2"]["pass_teacher"] = None
+    role_experts.check_no_played_pass_teacher()
+
+
+def test_run_rows_get_the_rules_run_as_their_kl_target():
+    from footballcoach.ai.ppo.bc import BC_LABEL_DIM, _I_DIR_X, _I_DIR_Y, _I_EXEC_MOVE, _I_SPRINT, _I_VALID
+    from footballcoach.ai.ppo.distill_pretrain import attach_run_targets
+    lab = torch.zeros(4, BC_LABEL_DIM)          # 0 = sprints, 1 = stands, 2 = invalid label, 3 = not a run row
+    lab[[0, 1, 3], _I_VALID] = 1.0
+    lab[[0, 3], _I_EXEC_MOVE] = lab[[0, 3], _I_SPRINT] = 1.0
+    lab[:, _I_DIR_X], lab[:, _I_DIR_Y] = 0.6, 0.8
+
+    def data():
+        return {"bc_w": torch.tensor([.1, .1, .1, 0.]), "kl_w": torch.tensor([0., 0., 0., 1.]), "bc_labels": lab,
+                "bc_run": torch.zeros(4),
+                "anchor": {"exec_move_logit": torch.zeros(4, 1), "sprint_logit": torch.zeros(4, 1),
+                           "move_direction": torch.ones(4, 2), "kick_logit": torch.ones(4, 1)}}
+    d = data()
+    attach_run_targets(d, 0.0)
+    assert d["bc_run"].sum() == 0 and d["bc_w"][0] > 0                   # off = unchanged
+    attach_run_targets(d, 2.0)
+    assert d["kl_w"].tolist() == [2., 2., 1., 1.] and d["bc_w"].sum() == 0 and d["bc_run"].tolist() == [1., 1., 0., 0.]
+    assert torch.sigmoid(d["anchor"]["exec_move_logit"]).reshape(-1).tolist() == pytest.approx([.98, .02, .5, .5], abs=1e-4)
+    assert torch.allclose(d["anchor"]["move_direction"][:2], torch.tensor([[.6, .8], [.6, .8]]))
+    assert d["anchor"]["move_direction"][2:].eq(1).all() and d["anchor"]["kick_logit"].eq(1).all()
