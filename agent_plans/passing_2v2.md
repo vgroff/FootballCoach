@@ -60,5 +60,21 @@ but after cycle 3 whole matches gave 37% (training) and 6% (viewer). `diag.py`: 
 but also in 42% where it was not and 27% with B offside, ~14 deg off sideways and 15 deg in height. The labels themselves are sharp (two
 draws differ by 0.7 deg). Lesson: held-out fit numbers do not replace whole matches, and leakage into "don't pass" states must be measured.
 
-**run89** (running): pass targets go through the same sharp KL as the network teacher (`attach_pass_targets`), the carrier's other decisions
-weigh 4x, spin is pulled to zero on pass rows, and more steps are taken (3 epochs, lr 1.5e-4, 4 cycles kept). Result: to be added.
+**run89: better aim, still not usable; stopped after cycle 3, no PPO from it.** Pass targets go through the same sharp KL as the network
+teacher (`attach_pass_targets`), the carrier's other decisions weigh 4x, spin is pulled to zero on pass rows, and more steps are taken
+(3 epochs, lr 1.5e-4, 4 cycles kept, 85% 2v2). Held-out episodes ("before" = the fresh rollout before any fit):
+
+| | before | cycle 1 | cycle 2 | cycle 3 |
+|---|---|---|---|---|
+| P(kick), pass wanted | 0.05 | 0.23 | 0.30 | 0.36 |
+| P(kick), no pass wanted (network teacher 0.05-0.08) | - | 0.16 | 0.12 | 0.15 |
+| yaw error, median | 27 | 11 | 7 | 5 deg |
+| pitch error, median | 9 | 13 | 12 | 12 deg |
+| drift vs run87, phase 2 real / cf (KL; gate 0.3 / 0.6) | 0 | 1.00 / 0.66 | 0.84 / 0.97 | 0.56 / 0.87 |
+
+Cycle 2 in 100 "hard" matches (`diag.py`): 5 goals (baseline 43.9%, from 800 matches); kicks in 35% of the wanted, 20% of the not-wanted
+and 22% of the B-offside decisions; 38 of the 45 kicks on wanted passes went to the defender or keeper, 3 to B. Cycle 3 was not played out.
+
+Untested guesses: (a) the teacher switches between flat passes and chips (label pitch quartiles 4 / 18 / 36 deg), so an unsure network aims
+in between, which is easy to cut out -> a flat-only teacher, or passes scored under the student's own aim error; (b) lr 1.5e-4 causes the
+drift. Next check for (a): on the stored states, value and learnability of those teacher variants.
