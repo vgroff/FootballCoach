@@ -1,5 +1,5 @@
 """The pass teacher (ai/bc/pass_model.py, role_experts.PassModelExpert) and its
-refit rows (distill_pretrain.attach_pass_bc)."""
+refit rows (distill_pretrain.attach_pass_targets)."""
 from __future__ import annotations
 
 import math
@@ -80,21 +80,35 @@ def test_pass_teacher_config_is_off_by_default():
     assert pass_teacher_config("no_such_phase") is None
 
 
-def test_pass_rows_train_only_the_kick_groups():
-    from footballcoach.ai.ppo.bc import GROUP_ROW_COLUMNS, _I_PASS, _I_VALID, BC_LABEL_DIM
-    from footballcoach.ai.ppo.distill_pretrain import _player_field, attach_pass_bc
+def test_pass_rows_get_the_pass_kick_as_their_kl_target():
+    from types import SimpleNamespace
+
+    from footballcoach.ai.ppo.bc import (
+        BC_LABEL_DIM, _I_KICK_DIR_X, _I_KICK_DIR_Z, _I_KICK_POWER, _I_PASS, _I_VALID)
+    from footballcoach.ai.ppo.distill_pretrain import _player_field, attach_pass_targets
     n = 4
-    sf = torch.zeros(n, 80)
-    sf[[0, 1], _player_field("has_possession")] = 1.0
+    sf, of = torch.zeros(n, 80), torch.zeros(n, 3, 80)
+    sf[[0, 1, 3], _player_field("has_possession")] = 1.0
+    of[:3, 0, _player_field("exists")] = of[:3, 0, _player_field("is_own_team")] = 1.0     # row 3: no teammate
     labels = torch.zeros(n, BC_LABEL_DIM)
     labels[[0, 2], _I_PASS] = 1.0
     labels[[0, 1, 2], _I_VALID] = 1.0
-    data = {"obs": {"self_feat": torch.cat([sf, sf])}, "is_cf": torch.tensor([False] * n + [True] * n),
-            "bc_pass": torch.zeros(2 * n), "bc_w": torch.zeros(2 * n), "kl_w": torch.ones(2 * n)}
-    attach_pass_bc(data, {"bc_labels": labels}, 0.0)
-    assert float(data["bc_w"].sum()) == 0.0
-    attach_pass_bc(data, {"bc_labels": labels}, 0.5)
-    assert data["bc_pass"].tolist() == [1.0] + [0.0] * 7
-    assert data["bc_w"].tolist() == [0.5] + [0.0] * 7
-    assert data["kl_w"].tolist() == [0.0] + [1.0] * 7
-    assert [g for g in GROUP_ROW_COLUMNS if g.startswith("kick")] == ["kick_gate", "kick_power", "kick_aim"]
+    labels[0, _I_KICK_DIR_X], labels[0, _I_KICK_DIR_Z], labels[0, _I_KICK_POWER] = 0.8, 0.6, 0.515
+    trainer = SimpleNamespace(kick_power_floor=0.03)
+
+    def data():
+        return {"obs": {"self_feat": torch.cat([sf, sf]), "other_feat": torch.cat([of, of])},
+                "is_cf": torch.tensor([False] * n + [True] * n), "bc_labels": torch.cat([labels, labels * 0]),
+                "bc_pass": torch.zeros(2 * n), "bc_w": torch.zeros(2 * n), "kl_w": torch.ones(2 * n),
+                "anchor": {"kick_logit": torch.zeros(2 * n, 1), "kick_power": torch.zeros(2 * n, 1) + 9,
+                           "kick_direction": torch.zeros(2 * n, 3), "move_logit": torch.ones(2 * n, 1)}}
+    d = data()
+    attach_pass_targets(trainer, d, {"bc_labels": labels}, 0.0)
+    assert float(d["bc_pass"].sum()) == 0.0 and d["kl_w"].tolist() == [1.0] * 8
+    attach_pass_targets(trainer, d, {"bc_labels": labels}, 5.0, 4.0)
+    assert d["bc_pass"].tolist() == [1.0] + [0.0] * 7          # row 2 is off the ball
+    assert d["kl_w"].tolist() == [5.0, 4.0, 1.0, 1.0] + [1.0] * 4
+    assert torch.sigmoid(d["anchor"]["kick_logit"][0]).item() == pytest.approx(0.98, abs=1e-4)
+    assert d["anchor"]["kick_direction"][0].tolist() == pytest.approx([1.0, 0.0, 0.75], abs=1e-5)   # z = tan(pitch)
+    assert 0.03 + 0.97 * torch.sigmoid(d["anchor"]["kick_power"][0]).item() == pytest.approx(0.515, abs=1e-4)
+    assert d["anchor"]["kick_power"][1].item() == 9.0 and d["anchor"]["move_logit"].eq(1).all()
