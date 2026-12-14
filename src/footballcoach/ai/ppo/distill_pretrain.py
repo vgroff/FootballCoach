@@ -330,16 +330,32 @@ def role_bc_loss(trainer, d, e, mb: dict, label_smoothing: float) -> tuple[torch
 
 
 def minibatch_loss(trainer, mb: dict, ret_std: float, kl_coef: float, value_coef: float,
-                   bc_label_smoothing: float = 0.0) -> tuple:
+                   bc_label_smoothing: float = 0.0, taught_row_kl_cap: Optional[float] = None) -> tuple:
     """(loss, value_mse_norm, kl, bc) on one minibatch dict of device tensors.
     ``kl`` covers the rows with kl_w > 0 (the frozen teachers), ``bc`` the rows
-    with bc_w > 0 (a role taught by its rules AI, see role_bc)."""
+    with bc_w > 0 (a role taught by its rules AI, see role_bc).
+
+    ``taught_row_kl_cap`` (None = off): the taught rows' KL (runs and passes,
+    bc_run / bc_pass) is pulled through a log, cap * log(1 + kl / cap): at the
+    student's narrow spreads a label he cannot predict (a run turned by 90 deg)
+    costs kappa = ~136 nats, and a minority of such rows drowned all others,
+    the plain teacher rows included. Done as a per-row weight 1 / (1 + kl / cap),
+    which has the same gradient; the returned ``kl`` stays the plain one."""
     d, e = _student_forward(trainer, mb["obs"])
     globals_ = {k: getattr(trainer.execution_net, k).detach() for k in _SPREAD_KEYS}
-    kl, _ = trainer._ppg_kl_penalty(
-        d, e, mb["anchor"], globals_, mb["actions"], mb["obs"]["exists_mask"],
-        row_weights=mb["kl_w"], detach_spread=True, soft_action_weights=True, forward_kl=True,
-    )
+    def _kl(w, **kw):
+        return trainer._ppg_kl_penalty(
+            d, e, mb["anchor"], globals_, mb["actions"], mb["obs"]["exists_mask"],
+            row_weights=w, detach_spread=True, soft_action_weights=True, forward_kl=True, **kw)
+    if taught_row_kl_cap:
+        kl, _, per_row, _ = _kl(mb["kl_w"], return_per_row=True)
+        taught = (mb["bc_run"] > 0) | (mb["bc_pass"] > 0)
+        w = torch.where(taught, mb["kl_w"] / (1.0 + per_row / float(taught_row_kl_cap)), mb["kl_w"])
+        # Normalised by the ORIGINAL weights: a down-weighted row frees nothing for the others.
+        kl_train = _kl(w)[0] * w.sum() / mb["kl_w"].sum().clamp(min=1e-12)
+    else:
+        kl, _ = _kl(mb["kl_w"])
+        kl_train = kl
     vw = mb["value_w"]
     sq = (e.value.squeeze(-1) - mb["returns"]) ** 2
     vloss = (sq * vw).sum() / vw.sum().clamp(min=1.0) / (ret_std ** 2)
@@ -360,7 +376,7 @@ def minibatch_loss(trainer, mb: dict, ret_std: float, kl_coef: float, value_coef
         row_weights=mb["actions"]["kick"].reshape(-1).float() * trained,
     )
     spin = pass_spin_loss(trainer, e, mb) if "bc_pass" in mb else 0.0
-    return kl_coef * (kl + spin) + value_coef * vloss + bc + mag + edge, vloss, kl, bc_logged
+    return kl_coef * (kl_train + spin) + value_coef * vloss + bc + mag + edge, vloss, kl, bc_logged
 
 
 def _slice(data: dict, idx: torch.Tensor, device) -> dict:
@@ -803,6 +819,37 @@ def composition(obs: dict, track_ids, phases: tuple[int, int], stats: dict) -> s
     return "  ".join(parts) + "  |  phase-1 episodes vs " + "  ".join(f"{k} {v}" for k, v in opp.items())
 
 
+def fit_cycle(trainer, opt, params: list, parts: list, ret_std: float, cfg: dict, smoothing: float, step: int,
+              after_epoch) -> int:
+    """One cycle's optimisation over ``parts`` (datasets, newest last); returns
+    the run's optimiser step count. ``after_epoch(epoch, kl, bc, value)`` gets
+    the epoch's mean losses."""
+    n, bs = sum(len(p["returns"]) for p in parts), int(cfg["batch_size"])
+    cap = cfg.get("taught_row_kl_cap")
+    cycle_i, cycle_n = 0, int(cfg["epochs"]) * math.ceil(n / bs)
+    for epoch in range(int(cfg["epochs"])):
+        perm = torch.randperm(n)
+        vals, kls, bcs = [], [], []
+        for s in range(0, n, bs):
+            mb = slice_parts(parts, perm[s:s + bs], trainer.device)
+            loss, vloss, kl, bcl = minibatch_loss(trainer, mb, ret_std, float(cfg["kl_coef"]), float(cfg["value_coef"]),
+                                                  smoothing, taught_row_kl_cap=cap)
+            for g in opt.param_groups:
+                g["lr"] = (warmup_lr(float(cfg["lr"]), step, int(cfg["lr_warmup_steps"]))
+                           * cycle_lr_factor(cycle_i, cycle_n, float(cfg.get("lr_cycle_final_fraction", 1.0))))
+            opt.zero_grad()
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(params, trainer.max_grad_norm)
+            opt.step()
+            step += 1
+            cycle_i += 1
+            vals.append(float(vloss.detach()))
+            kls.append(float(kl.detach()))
+            bcs.append(float(bcl.detach()))
+        after_epoch(epoch, float(np.mean(kls)), float(np.mean(bcs)), float(np.mean(vals)))
+    return step
+
+
 def distill_pretrain(trainer, phase_id: int, cfg: Optional[dict] = None, checkpoint_path=None) -> dict:
     """Run ``num_rollouts`` collect -> fit cycles (see module docstring).
     Returns the last cycle's group report. Saves ``checkpoint_path`` after
@@ -962,6 +1009,9 @@ def distill_pretrain(trainer, phase_id: int, cfg: Optional[dict] = None, checkpo
                          f"bc loss before={bc_report_line(trainer, data, bs, smoothing)}")
             if pass_coeff > 0.0:
                 log.info(f"  [distill pretrain] pass teacher before: {pass_report_line(trainer, data, bs)}")
+            if cfg.get("dump_cycle_data_path"):     # offline fit comparisons (probes_2v2_passing/fit_sweep.py)
+                torch.save({"data": data, "hold": hold, "ret_std": ret_std}, cfg["dump_cycle_data_path"])
+                log.info(f"  [distill pretrain] cycle data saved to {cfg['dump_cycle_data_path']}")
             # DAgger aggregation (aggregate_cycles > 1): fit on this cycle's rows
             # plus the last (aggregate_cycles - 1) cycles' rows.
             fit = history + [data]
@@ -969,32 +1019,16 @@ def distill_pretrain(trainer, phase_id: int, cfg: Optional[dict] = None, checkpo
             if history:
                 log.info(f"  [distill pretrain] fitting {n} rows: this cycle {n_new} + {len(history)} earlier cycle(s) "
                          f"{n - n_new} (KL only: their returns are another student's)")
-            cycle_i, cycle_n = 0, int(cfg["epochs"]) * math.ceil(n / bs)
-            for epoch in range(int(cfg["epochs"])):
-                perm = torch.randperm(n)
-                vals, kls, bcs = [], [], []
-                for s in range(0, n, bs):
-                    mb = slice_parts(fit, perm[s:s + bs], trainer.device)
-                    loss, vloss, kl, bcl = minibatch_loss(trainer, mb, ret_std, float(cfg["kl_coef"]),
-                                                          float(cfg["value_coef"]), smoothing)
-                    for g in opt.param_groups:
-                        g["lr"] = (warmup_lr(float(cfg["lr"]), step, int(cfg["lr_warmup_steps"]))
-                                   * cycle_lr_factor(cycle_i, cycle_n, float(cfg.get("lr_cycle_final_fraction", 1.0))))
-                    opt.zero_grad()
-                    loss.backward()
-                    torch.nn.utils.clip_grad_norm_(params, trainer.max_grad_norm)
-                    opt.step()
-                    step += 1
-                    cycle_i += 1
-                    vals.append(float(vloss.detach()))
-                    kls.append(float(kl.detach()))
-                    bcs.append(float(bcl.detach()))
-                log.info(f"  [distill pretrain] epoch {epoch + 1}/{cfg['epochs']}: kl={np.mean(kls):.4f}  bc(weighted)={np.mean(bcs):.4f}  "
-                         f"value_mse/var={np.mean(vals):.4f} (rmse {ret_std * math.sqrt(max(np.mean(vals), 0.0)):.2f})")
+            def _after_epoch(epoch: int, kl: float, bc: float, v: float) -> None:
+                nonlocal hold_report
+                log.info(f"  [distill pretrain] epoch {epoch + 1}/{cfg['epochs']}: kl={kl:.4f}  bc(weighted)={bc:.4f}  "
+                         f"value_mse/var={v:.4f} (rmse {ret_std * math.sqrt(max(v, 0.0)):.2f})")
                 if hold is not None:
                     hold_report = group_report(trainer, hold, bs)
                     log.info(f"  [distill pretrain holdout] cycle {cycle + 1} epoch {epoch + 1}/{cfg['epochs']}: "
                              + holdout_line(hold_report))
+
+            step = fit_cycle(trainer, opt, params, fit, ret_std, cfg, smoothing, step, _after_epoch)
             if ref_report is not None and hold_report is not None:
                 log.info(f"  [distill pretrain holdout] cycle {cycle + 1} vs reference ({ref_name}), same held-out rows: "
                          + reference_delta_line(hold_report, ref_report))

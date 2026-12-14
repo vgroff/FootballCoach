@@ -221,3 +221,39 @@ def test_lr_falls_within_a_cycle_only_when_asked():
     from footballcoach.ai.ppo.distill_pretrain import cycle_lr_factor
     assert [cycle_lr_factor(i, 11, 1.0) for i in (0, 5, 10)] == [1.0, 1.0, 1.0]
     assert [cycle_lr_factor(i, 11, 0.1) for i in (0, 5, 10)] == pytest.approx([1.0, 0.55, 0.1])
+
+
+def test_the_kl_cap_tames_only_taught_rows():
+    """Gradient of a capped taught row = plain gradient / (1 + kl / cap); plain rows keep theirs exactly."""
+    from footballcoach.ai.ppo.distill_pretrain import minibatch_loss
+    from types import SimpleNamespace
+
+    from footballcoach.ai.ppo import distill_pretrain as dp
+
+    class T:
+        execution_net = SimpleNamespace(**{k: torch.zeros(1) for k in dp._SPREAD_KEYS})
+        _kick_spin_frozen = True
+
+        def _ppg_kl_penalty(self, d, e, anchor, g, actions, exists, row_weights, return_per_row=False, **kw):
+            per = e.x ** 2
+            m = (per * row_weights).sum() / row_weights.sum()
+            return (m, {}, per.detach(), {}) if return_per_row else (m, {})
+    x = torch.tensor([10.0, 10.0, 1.0], requires_grad=True)
+    e = SimpleNamespace(x=x, value=torch.zeros(3, 1), kick_spin=torch.zeros(3, 2))
+    mb = {"obs": {"exists_mask": None}, "anchor": {}, "actions": {"kick": torch.zeros(3, 1)}, "kl_w": torch.ones(3),
+          "bc_w": torch.zeros(3), "value_w": torch.zeros(3), "returns": torch.zeros(3),
+          "bc_run": torch.tensor([1.0, 0.0, 0.0]), "bc_pass": torch.zeros(3)}
+    grads = {}
+    orig = dp._student_forward
+    dp._student_forward = lambda *a, **k: (None, e)
+    import footballcoach.ai.ppo.bc as bc
+    mag, edge = bc.direction_magnitude_reg, bc.bounded_head_edge_penalty
+    bc.direction_magnitude_reg = bc.bounded_head_edge_penalty = lambda *a, **k: torch.zeros(())
+    try:
+        for cap in (None, 10.0):
+            loss = minibatch_loss(T(), mb, 1.0, 1.0, 0.0, taught_row_kl_cap=cap)[0]
+            grads[cap] = torch.autograd.grad(loss, x)[0]
+    finally:
+        dp._student_forward, bc.direction_magnitude_reg, bc.bounded_head_edge_penalty = orig, mag, edge
+    assert grads[10.0][0].item() == pytest.approx(grads[None][0].item() / 11.0)      # kl 100, cap 10
+    assert torch.allclose(grads[10.0][1:], grads[None][1:])
