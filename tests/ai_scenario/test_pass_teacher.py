@@ -170,7 +170,9 @@ def test_run_rows_get_the_rules_run_as_their_kl_target():
     assert d["kl_w"].tolist() == [2., 2., 1., 1.] and d["bc_w"].sum() == 0 and d["bc_run"].tolist() == [1., 1., 0., 0.]
     assert torch.sigmoid(d["anchor"]["exec_move_logit"]).reshape(-1).tolist() == pytest.approx([.98, .02, .5, .5], abs=1e-4)
     assert torch.allclose(d["anchor"]["move_direction"][:2], torch.tensor([[.6, .8], [.6, .8]]))
-    assert d["anchor"]["move_direction"][2:].eq(1).all() and d["anchor"]["kick_logit"].eq(1).all()
+    assert d["anchor"]["move_direction"][2:].eq(1).all()
+    assert torch.sigmoid(d["anchor"]["kick_logit"][:2]).reshape(-1).tolist() == pytest.approx([.02, .02], abs=1e-4)  # no armed kick
+    assert d["anchor"]["kick_logit"][2:].eq(1).all()
 
 
 def test_slice_parts_gives_the_concatenated_rows():
@@ -188,3 +190,34 @@ def test_slice_parts_gives_the_concatenated_rows():
             assert torch.equal(got[k]["v"][order], want[k]["v"])
         else:
             assert torch.equal(got[k][order], want[k]), k
+
+
+def test_held_label_reproduces_the_order_and_leaves_the_match_alone():
+    """The held action ends up closer to the order's own six ticks than the order's one-tick output does."""
+    import copy
+
+    from footballcoach.ai.bc.held_label import _reference, _roll, held_movement
+    from footballcoach.engine.movement import SpeedMode
+    from footballcoach.mathutils.vector3 import Vector3
+    from footballcoach.orders import GetPossessionOrder, MoveOrder
+    m = _match()
+    b = m.player_by_id("attacker_2")
+    b.velocity = Vector3(-4.0, 3.0, 0.0)
+    m.ball.possessed_by = None
+    m.ball.velocity = Vector3(6.0, 5.0, 0.0)
+    before, rng = (copy.copy(vars(b)), copy.copy(vars(m.ball))), m.rng.getstate()
+    for order in (GetPossessionOrder(sprint=True), MoveOrder(target_position=b.position + Vector3(3.0, -2.0, 0.0), sprint=True)):
+        go, sprint, x, y = held_movement(b, m, order, 6)
+        assert (dict(vars(b)), dict(vars(m.ball))) == before and m.rng.getstate() == rng
+        ref = _reference(b, m, order, 6)
+        mode = SpeedMode.STANDSTILL if go < .5 else SpeedMode.SPRINT if sprint > .5 else SpeedMode.JOG
+        end = _roll(b, Vector3(x, y, 0.0), mode, 6, m)
+        stand = _roll(b, Vector3(x, y, 0.0), SpeedMode.STANDSTILL, 6, m)
+        err = lambda e: math.hypot(e[0] - ref[0], e[1] - ref[1])
+        assert err(end) < 0.25 and err(end) <= err(stand) + 1e-9
+
+
+def test_lr_falls_within_a_cycle_only_when_asked():
+    from footballcoach.ai.ppo.distill_pretrain import cycle_lr_factor
+    assert [cycle_lr_factor(i, 11, 1.0) for i in (0, 5, 10)] == [1.0, 1.0, 1.0]
+    assert [cycle_lr_factor(i, 11, 0.1) for i in (0, 5, 10)] == pytest.approx([1.0, 0.55, 0.1])

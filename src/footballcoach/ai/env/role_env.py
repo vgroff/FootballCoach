@@ -154,7 +154,10 @@ class RoleScenarioEnv(ScenarioEnv):
             if phase in PHASES_BY_ID else {}
         )
         self._bc_source_of_player: dict[str, int] = {}
-        from footballcoach.ai.bc.role_experts import pass_teacher_config
+        from footballcoach.ai.bc.role_experts import expert_hold_labels, pass_teacher_config
+        # curriculum.<phase>.expert_hold_labels (off by default): off-ball movement
+        # labels are the action to hold for a whole decision (ai/bc/held_label.py).
+        self._expert_hold_labels = phase in PHASES_BY_ID and expert_hold_labels(PHASES_BY_ID[phase].config_key)
         self._pass_teacher = (pass_teacher_config(PHASES_BY_ID[phase].config_key) if phase in PHASES_BY_ID else None)
         # Keeper save-target shaping (reward.<phase>.shaping.goalkeeper,
         # _keeper_shaping_tick): coefficient per metre (0 = off) and the
@@ -268,6 +271,8 @@ class RoleScenarioEnv(ScenarioEnv):
                     label_fn, gating_override = expert.label, (expert.override_gating if pass_play else None)
                 else:
                     label_fn = RulesExpert(player.ai, player.current_order, player).label
+                if self._expert_hold_labels:
+                    label_fn.__self__.hold_ticks = self._ticks_per_decision
             else:
                 label_fn = self.bc_label_fn if pid == self.trainee_player_id else None
             player.ai = NeuralPlayerAI(

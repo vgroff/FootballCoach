@@ -167,6 +167,10 @@ class RulesExpert:
                 a.decision_interval_ticks = 1
         self.shadow = opening_order
         self.state: dict = {"kick_count": player.kick_count}
+        # > 0: the movement label of an off-ball decision is the action to HOLD
+        # for this many ticks (ai/bc/held_label.py), not the order's one-tick
+        # output. 0 = off.
+        self.hold_ticks = 0
 
     def label(self, player: "Player", match: "Match") -> "BCLabel":
         from footballcoach.ai.bc.order_labels import order_label
@@ -184,7 +188,15 @@ class RulesExpert:
             # counterfactual and removed again by the restore; let it register
             # afresh every time instead of believing it still is.
             order._callback_registered = False
+        held = None
+        if self.hold_ticks > 0 and match.ball.possessed_by != player.player_id:
+            from footballcoach.ai.bc.held_label import held_movement
+            held = held_movement(player, match, order, self.hold_ticks)
         label, cf = order_label(player, match, order)
+        if held is not None and label.valid:
+            import numpy as np
+            label.exec_move, label.sprint = held[0], held[1]
+            label.move_direction = np.array(held[2:], dtype=np.float32)
         self.shadow = None if cf["completed"] else (cf["order_after"] or order)
         return label
 
@@ -224,6 +236,12 @@ def pass_teacher_config(phase_config_key: str) -> Optional[dict]:
     if unknown or "model" not in cfg:
         raise ValueError(f"{phase_config_key}.pass_teacher: needs 'model'; unknown key(s) {sorted(unknown)}")
     return cfg
+
+
+def expert_hold_labels(phase_config_key: str) -> bool:
+    """curriculum.<phase>.expert_hold_labels (default false), see RulesExpert.hold_ticks."""
+    from footballcoach.ai.config import load_ai_config
+    return bool(((load_ai_config().get("curriculum") or {}).get(phase_config_key) or {}).get("expert_hold_labels"))
 
 
 def check_no_played_pass_teacher() -> None:

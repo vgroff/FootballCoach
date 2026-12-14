@@ -110,7 +110,35 @@ ball, where the pass model was never trained (a likely, untested reason for the 
 So his position is fine; his reaction to the ball in flight is what is missing. Goals, all network: 17% (run87 37%). Drift vs run87 0.64 / 1.15
 (phase 2 real / cf), phase 1 0.72. run87's B mostly stood still (the rules run moves in ~87% of those decisions).
 
-**run91**: 10 epochs, batch 4000, 2 cycles kept, rows with the ball in flight weigh 6x. Result: to be added.
+**run91**: 10 epochs, batch 4000, 2 cycles kept, rows with the ball in flight weigh 6x. Fits much better (cycle 1 held-out: direction 6.3 deg
+and move/stand 84% right with a pass on its way; run90 cycle 2: 11.5 deg, 65%), drift no better (0.68 / 1.16). Stopped in cycle 2 because of
+part 6: the lessons themselves were wrong.
+
+# Part 6: B's lessons were wrong, twice (`ceiling.py`, `flight.py`)
+`flight.py`: after the kick the network B (run90 cycle 2) is only 9-17 deg off and sprinting, and as far off on passes he receives as on
+those he loses, so direction is not the story. So: what does a PERFECT copy of the labels get? "hard", teacher's flat passes, the same 90
+matches per row:
+
+| B | B first on the ball | goals after the pass |
+|---|---|---|
+| rules AI itself (other seeds, 200 matches) | 92% | 58% (run87 network elsewhere) |
+| labels copied exactly, held 6 ticks | 55% | 28% |
+| ... with 5 deg noise / turned 12 deg | 55% / 36% | 38% / 22% |
+| labels asked and applied every tick | 69% | 34% |
+| **held labels** (`ai/bc/held_label.py`) | 64% | 34-36% |
+| every tick, no kick armed off the ball | 92% | 48% |
+| **held labels, no kick armed off the ball** | **92%** | **50%** |
+| network B / the same without an armed kick | 26% / 40% | 11% / 13% |
+
+1. The label was the rules order's output at ONE tick, the network holds its action for six: a one-tick brake became 0.24 s of standing.
+2. The network's kick gate was never taught off the ball. A kick decided while running arms a first-time kick, so B touched 95% of those
+passes first but knocked a third straight on.
+
+(Not tested: the one-tick label without the armed kick, i.e. how much of the 92% the held label is worth on its own. 90 matches = about
++-10 points per row.)
+
+**run92**: held labels (`curriculum.phase2.expert_hold_labels`), the kick gate taught off on the run rows, taught rows weigh less against the
+plain teacher rows, counterfactual weight 0.5, lr falls to a tenth within each cycle (drift). Result: to be added.
 
 ## PPO after the refit (user, 2026-12-14): ~70% of matches fully neural 2v2
 Phase 2 plays ~82% of the matches at phase mix 0.35 / 0.65 (run87: 7292 of 8895 episodes); `second_attacker_prob` 0.85 gives 70% 2v2, and

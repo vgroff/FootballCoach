@@ -135,6 +135,13 @@ def warmup_lr(base_lr: float, step: int, warmup_steps: int) -> float:
     return base_lr * min(1.0, (step + 1) / warmup_steps)
 
 
+def cycle_lr_factor(i: int, n: int, final_fraction: float) -> float:
+    """Step ``i`` of a cycle's ``n``: linear from 1 down to ``final_fraction``
+    (1 = constant). The sharp heads' KL bounces at a constant lr, so each
+    cycle ends on small steps."""
+    return 1.0 + (float(final_fraction) - 1.0) * (i / max(1, n - 1))
+
+
 def load_config() -> dict:
     from footballcoach.ai.config import load_ai_config
     cfg = dict(load_ai_config().get("distill_pretrain") or {})
@@ -596,14 +603,17 @@ def attach_run_targets(data: dict, weight: float, pass_flight_weight: Optional[f
     """In place, after attach_role_bc and the teacher anchor: teach the role-BC
     rows (the rules attacker's off-ball run) through the KL instead of the
     cosine BC loss, as attach_pass_targets does for passes: the anchor's
-    exec_move / sprint / move_direction become the label's, every other head
-    keeps the network teacher, kl_w = ``weight``, bc_w = 0. Rows without a
+    exec_move / sprint / move_direction / kick gate become the label's, every
+    other head keeps the network teacher, kl_w = ``weight``, bc_w = 0. The kick
+    gate matters off the ball too: a kick decided while running ARMS a first-time
+    kick, and the network B knocked a third of the passes he reached straight on
+    (he touched 95% first, kept 64%; 92% without the armed kick). Rows without a
     valid label go back to the plain network teacher (kl_w 1).
     ``pass_flight_weight`` (default = weight): for the rows with the ball loose,
     i.e. a team-mate's kick on its way: the few decisions that settle whether he
     receives it (run90 cycle 2: 21% with the network, 88% when the rules AI took
     over at the kick)."""
-    from footballcoach.ai.ppo.bc import _I_DIR_X, _I_DIR_Y, _I_EXEC_MOVE, _I_SPRINT, _I_VALID
+    from footballcoach.ai.ppo.bc import _I_DIR_X, _I_DIR_Y, _I_EXEC_MOVE, _I_KICK_THIS_TICK, _I_SPRINT, _I_VALID
     if weight <= 0.0:
         return
     rows = data["bc_w"] > 0
@@ -618,7 +628,7 @@ def attach_run_targets(data: dict, weight: float, pass_flight_weight: Optional[f
         data["kl_w"][ok & (data["obs"]["ball_feat"][:, _ball_field("is_loose")] > 0.5)] = float(pass_flight_weight)
     data["bc_run"][ok] = 1.0
     anchor, hi = data["anchor"], math.log(RUN_TARGET_PROB / (1.0 - RUN_TARGET_PROB))
-    for key, col in (("exec_move_logit", _I_EXEC_MOVE), ("sprint_logit", _I_SPRINT)):
+    for key, col in (("exec_move_logit", _I_EXEC_MOVE), ("sprint_logit", _I_SPRINT), ("kick_logit", _I_KICK_THIS_TICK)):
         t = torch.where(lab[ok, col] > 0.5, hi, -hi)
         anchor[key][ok] = t.reshape(anchor[key][ok].shape).to(anchor[key].dtype)
     turn = ok & (d.norm(dim=-1) > 1e-3)
@@ -636,13 +646,14 @@ def run_report_line(trainer, data: dict, batch_size: int, max_rows: int = 40000)
         if len(rows) == 0:
             out.append(f"{name}: no rows")
             continue
-        mv, sp, ang = [], [], []
+        mv, sp, ang, pk = [], [], [], []
         with torch.no_grad():
             for start in range(0, len(rows), batch_size):
                 mb = _slice(data, rows[start:start + batch_size], trainer.device)
                 _, e = _student_forward(trainer, mb["obs"])
                 lab, k = mb["bc_labels"], e.move_direction
                 go = lab[:, _I_EXEC_MOVE] > 0.5
+                pk.append(torch.sigmoid(e.kick_logit).reshape(-1))
                 mv.append(((e.exec_move_logit.reshape(-1) > 0) == go).float())
                 sp.append(((e.sprint_logit.reshape(-1) > 0) == (lab[:, _I_SPRINT] > 0.5))[go].float())
                 a = torch.atan2(k[:, 1], k[:, 0]) - torch.atan2(lab[:, _I_DIR_Y], lab[:, _I_DIR_X])
@@ -650,7 +661,7 @@ def run_report_line(trainer, data: dict, batch_size: int, max_rows: int = 40000)
         a = torch.cat(ang)
         far = f"direction error median {float(a.median()):.1f} deg, over 30 deg {100 * float((a > 30).float().mean()):.0f}%" if len(a) else "no moving rows"
         out.append(f"{name}: n={len(rows)} move right {100 * float(torch.cat(mv).mean()):.0f}% sprint right "
-                   f"{100 * float(torch.cat(sp).mean()) if len(a) else 0:.0f}% {far}")
+                   f"{100 * float(torch.cat(sp).mean()) if len(a) else 0:.0f}% {far}, P(armed kick) {float(torch.cat(pk).mean()):.3f}")
     return "; ".join(out)
 
 
@@ -958,6 +969,7 @@ def distill_pretrain(trainer, phase_id: int, cfg: Optional[dict] = None, checkpo
             if history:
                 log.info(f"  [distill pretrain] fitting {n} rows: this cycle {n_new} + {len(history)} earlier cycle(s) "
                          f"{n - n_new} (KL only: their returns are another student's)")
+            cycle_i, cycle_n = 0, int(cfg["epochs"]) * math.ceil(n / bs)
             for epoch in range(int(cfg["epochs"])):
                 perm = torch.randperm(n)
                 vals, kls, bcs = [], [], []
@@ -966,12 +978,14 @@ def distill_pretrain(trainer, phase_id: int, cfg: Optional[dict] = None, checkpo
                     loss, vloss, kl, bcl = minibatch_loss(trainer, mb, ret_std, float(cfg["kl_coef"]),
                                                           float(cfg["value_coef"]), smoothing)
                     for g in opt.param_groups:
-                        g["lr"] = warmup_lr(float(cfg["lr"]), step, int(cfg["lr_warmup_steps"]))
+                        g["lr"] = (warmup_lr(float(cfg["lr"]), step, int(cfg["lr_warmup_steps"]))
+                                   * cycle_lr_factor(cycle_i, cycle_n, float(cfg.get("lr_cycle_final_fraction", 1.0))))
                     opt.zero_grad()
                     loss.backward()
                     torch.nn.utils.clip_grad_norm_(params, trainer.max_grad_norm)
                     opt.step()
                     step += 1
+                    cycle_i += 1
                     vals.append(float(vloss.detach()))
                     kls.append(float(kl.detach()))
                     bcs.append(float(bcl.detach()))
