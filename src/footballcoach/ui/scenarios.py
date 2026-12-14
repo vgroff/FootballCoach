@@ -1377,6 +1377,18 @@ def phase1_training_on_tick(match: Match, trial_tick: int) -> None:
     pass
 
 
+def _ui_decision_interval_ticks(decision_interval_ms: float) -> int:
+    """Match ticks between a network player's decisions in the UI, for an
+    interval in ms. Uses the rate the app really ticks the match at
+    (gameplay.json ui.physics_tick_hz: app._wire_fresh_match sets match.dt_s
+    from it, whatever sim_dt_s the builder was given). Until 2026-12-14 the
+    checkpoint pickers assumed 30 Hz while the app ran at 60, so networks
+    decided every 0.12 s instead of the trained 0.24 s (all-neural 2v2 on
+    run87 ckpt211 at the training tiers: 48% goals instead of 69%)."""
+    hz = float(load_gameplay_config().get("ui", {}).get("physics_tick_hz", 30))
+    return max(1, round(float(decision_interval_ms) / 1000.0 * hz))
+
+
 def _load_trainer(checkpoint_path: str):
     """Load a PPOTrainer in inference-only mode (no optimizer).
 
@@ -1480,14 +1492,13 @@ def _make_phase1_scenario_pair(checkpoint_dir: str = "checkpoints/phase1_run1"):
     # Matches the real-world decision cadence PPO training actually uses
     # (ai_config.json observation.decision_interval_s, currently 0.2499s) --
     # NOT the tick count training uses (5 ticks at its own 20Hz), since the
-    # UI intentionally ticks the engine at a different rate (see UI_TICK_HZ
-    # below); matching on real seconds is what keeps the network seeing the
+    # UI ticks the engine at a different rate (_ui_decision_interval_ticks
+    # below); matching on match seconds is what keeps the network seeing the
     # same decision cadence it was trained on regardless of that difference.
     # This replaced a stale hardcoded 500ms (a leftover 15-tick-at-30Hz
     # default that was never actually training's value) -- exactly 2x too
     # slow a decision cadence versus training.
     DECISION_INTERVAL_MS_DEFAULT = _train_cfg["decision_interval_s"] * 1000.0
-    UI_TICK_HZ = 30.0  # UI always ticks the engine at 30Hz for smooth human playback -- deliberately NOT ai_config.json's sim_dt_s (0.05s/20Hz, see its own _comment_sim_dt_s: "UI ignores this and always uses 30Hz")
     # Matches ai_config.json curriculum.phase1_max_episode_s -- the real
     # episode length training uses. NeuralPlayerAI derives a "time_remaining"
     # observation feature from this (see rules_ai.py); leaving it at the old
@@ -1595,7 +1606,7 @@ def _make_phase1_scenario_pair(checkpoint_dir: str = "checkpoints/phase1_run1"):
         # Phase1RulesAI (ai stays None, current_order set directly instead).
         trainee_trainer = None if trainee_immobile else _resolve_trainer_from_name(trainee_checkpoint, trainee_rules)
         opponent_trainer = None if opponent_immobile else _resolve_trainer_from_name(opponent_checkpoint, opponent_rules)
-        decision_interval_ticks = max(1, round(decision_interval_ms / 1000.0 * UI_TICK_HZ))
+        decision_interval_ticks = _ui_decision_interval_ticks(decision_interval_ms)
 
         # opponent_rules_prob/opponent_immobile_prob=0.0: this scenario has
         # its OWN complete, explicit control over both players via the UI's
@@ -1812,7 +1823,6 @@ def _make_phase2_attacker_scenario():
     log_ui = logging.getLogger("footballcoach.ui.scenarios")
     train_cfg = _phase1_training_cfg()
     decision_ms_default = train_cfg["decision_interval_s"] * 1000.0
-    ui_tick_hz = 30.0  # as the phase-1 picker: the UI ticks the engine at 30 Hz
 
     def _phase2_cfg() -> dict:
         try:
@@ -1883,7 +1893,7 @@ def _make_phase2_attacker_scenario():
             player.current_order = None
             player.ai = NeuralPlayerAI(
                 trainer._sample_action,
-                decision_interval_ticks=max(1, round(decision_interval_ms / 1000.0 * ui_tick_hz)),
+                decision_interval_ticks=_ui_decision_interval_ticks(decision_interval_ms),
                 max_episode_s=float(cfg.get("max_episode_s", 15.0)),
                 task_phase=ui_task_phase("1v2"),
             )
@@ -1939,7 +1949,6 @@ def _make_phase2_2v2_viewer_scenario():
     log_ui = logging.getLogger("footballcoach.ui.scenarios")
     train_cfg = _phase1_training_cfg()
     decision_ms_default = train_cfg["decision_interval_s"] * 1000.0
-    ui_tick_hz = 30.0
     checkpoints, _label, grouped, default = _phase2_checkpoint_picker()
     preferred = "phase2_run82/checkpoint301.pt"
     if any(preferred in v for _g, vs in grouped for v in vs):
@@ -2090,7 +2099,7 @@ def _make_phase2_2v2_viewer_scenario():
             player.current_order = None
             player.ai = klass(
                 trainer._sample_action,
-                decision_interval_ticks=max(1, round(decision_interval_ms / 1000.0 * ui_tick_hz)),
+                decision_interval_ticks=_ui_decision_interval_ticks(decision_interval_ms),
                 max_episode_s=float(cfg.get("max_episode_s", 15.0)),
                 task_phase=ui_task_phase("1v2"),
                 **extra,

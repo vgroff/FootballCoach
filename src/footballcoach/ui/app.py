@@ -899,6 +899,8 @@ class App:
         because it already goes through the real ``ScenarioEnv``.
         """
         match.dt_s = 1.0 / self._physics_tick_hz
+        from footballcoach.rules_ai import retime_rules_ais
+        retime_rules_ais(match)
         self._wire_match_log(match)
         self._wire_player_icon_callbacks(match)
         self._action_icons.clear()

@@ -169,6 +169,10 @@ class _RulesBasedAI(PlayerAI):
     docstring for the full reasoning)."""
 
     def __init__(self, decision_interval_ticks: int | None = None) -> None:
+        # True = the interval is the trained cadence counted in TRAINING ticks,
+        # so a match ticked at another rate must rescale it
+        # (retime_rules_ais); an explicit interval is the caller's own.
+        self.uses_default_interval = decision_interval_ticks is None
         super().__init__(
             decision_interval_ticks=(
                 decision_interval_ticks if decision_interval_ticks is not None
@@ -201,6 +205,28 @@ class _RulesBasedAI(PlayerAI):
             self.decide(player, match, trial_tick)
             return
         super().act(player, match, trial_tick)
+
+
+def retime_rules_ais(match: Match) -> None:
+    """Give every rules AI in ``match`` (also inside scenario wrappers and the
+    hybrid probe players) the trained decision interval in SECONDS at the
+    match's own tick, ``match.dt_s``. The UI calls this after setting its tick
+    rate: the default interval is counted in training ticks (0.04 s), which at
+    the app's 60 Hz made the rules AIs decide every 0.1 s instead of 0.24 s.
+    AIs given an explicit interval keep it. Call before the first step."""
+    from footballcoach.ai.config import load_ai_config
+    interval_s = float(load_ai_config()["observation"]["decision_interval_s"])
+    ticks = max(1, round(interval_s / match.dt_s))
+    for p in match.players:
+        stack = [p.ai]
+        while stack:
+            ai = stack.pop()
+            if ai is None:
+                continue
+            if isinstance(ai, _RulesBasedAI) and ai.uses_default_interval:
+                ai.decision_interval_ticks = ticks
+                ai._ticks_since_decision = ticks  # decide on the first tick, as when built
+            stack.extend([getattr(ai, "_inner", None), getattr(ai, "_rules", None)])
 
 
 class Phase1RulesAI(_RulesBasedAI):
