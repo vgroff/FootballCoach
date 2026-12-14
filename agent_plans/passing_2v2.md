@@ -1,4 +1,9 @@
-# 2v2 passing: why the network does not pass, and whether search finds better passes (2026-12-14)
+# 2v2 passing: why the network does not pass, and how to teach it (2026-12-14)
+
+**Status: part 1 (coarse search) is superseded.** Its reading "at the training tiers there is almost nothing to gain" was WRONG: a stronger
+search (part 2) finds clear gains there too. Scripts: `agent_plans/probes_2v2_passing/`.
+
+# Part 1: coarse search, 10 passes per moment (superseded)
 
 Scripts: `agent_plans/probes_2v2_passing/` (`PYTHONPATH=src python pass_search.py MATCHES PROCS OUT.json`, then the two analysers).
 Checkpoint: phase2_run87/checkpoint211, all four players on the network, sampled actions, training tick (0.04 s, decision every 6 ticks).
@@ -26,11 +31,34 @@ luck control. The best pass and own play are then compared on 24 FRESH seeds eac
 - All tried passes (unselected) are received only 14% / 23% of the time and are worth about -0.5 / -0.7 to A, so random exploration is punished.
 - Critic: NOT generally pessimistic about passes (predicted -0.28 / -0.84, actual -0.51 / -0.73). It separates good from bad passes weakly (median within-state correlation 0.30 / 0.26, partly limited by 6 playouts per pass). An early impression from 8 matches that it hates passes was selection.
 
-## Reading
-1. At the training tiers there is almost nothing to gain from passing. PPO had no reason to keep it.
-2. At the viewer tiers there is a real gain, concentrated in a minority of moments.
-3. B's receiving (network vs rules) is a second, separate weakness.
+# Part 2: strong search (`passval4.py`, 66 kicks per moment, every decision, 120 matches)
+Gain in points per match (goal = 100 points) when real passes to B confirmed on fresh seeds are played:
 
-## Untested plan (needs the user's go)
-2v2-only harder tiers (`attribute_tiers_2v2`), a set of confirmed pass examples, a refit on them (anchored to current behaviour elsewhere, critic
-fitted on the pass playouts too), then PPO at those tiers. First check that the good moments are predictable from the observation on held-out matches.
+| tiers, B driven by | gain |
+|---|---|
+| training, network B | +6 |
+| training, rules B | **+19** (goal rate in those moments 53% -> 88%) |
+| viewer, network B | +17 |
+
+B's running is the biggest limit. `handover.py` (passes found for a rules B, training tiers), B receives:
+network B 27%; rules for 0.72 s 40%; for 1.2 s 64%; until he receives 99%. So the whole run has to be taught, half a run is not enough.
+The move kappa is NOT the cause: kappa x30 or a deterministic B leave it at 22%, and in full matches deterministic / high-kappa attackers
+score more (68 -> 75%, 38 -> 49%) but B still has the ball in ~1% of matches.
+
+# Part 3: a small model of a good pass (`passmodel.py` trains it, `expert.py` plays it and makes data)
+Ensembles predict P(goal) and P(B receives) for a kick, and P(goal) of A's own play. The first version chose its own errors (said 79-85%,
+got 38%); rounds of playing its choices and retraining, plus a pessimism penalty, fixed that. 500 unseen matches, rules-run B, margin 0.1:
+training tiers **+7.5 [6.0, 9.2]** points per match, mixed tiers **+11.2 [9.3, 13.1]**; B receives 96-97%; predictions calibrated.
+In the code: `ai/bc/pass_model.py`, `PassModelExpert` in `ai/bc/role_experts.py` (`curriculum.phase2.pass_teacher`, off by default).
+
+# Part 4: teaching the network (refit)
+Baseline, run87 checkpoint211, whole all-network matches (`netcheck.py`, 800 each): goals training 69.1%, hard 43.9%, viewer 40.8%;
+B had the ball in 0.1 / 1.5 / 2.0% of matches.
+
+**run88 failed.** Pass labels through the BC loss (cosine aim). Held-out numbers looked fine (P(kick) on wanted passes 4 -> 44%, drift <= 0.12)
+but after cycle 3 whole matches gave 37% (training) and 6% (viewer). `diag.py`: A kicked in 49% of the decisions where a pass was wanted,
+but also in 42% where it was not and 27% with B offside, ~14 deg off sideways and 15 deg in height. The labels themselves are sharp (two
+draws differ by 0.7 deg). Lesson: held-out fit numbers do not replace whole matches, and leakage into "don't pass" states must be measured.
+
+**run89** (running): pass targets go through the same sharp KL as the network teacher (`attach_pass_targets`), the carrier's other decisions
+weigh 4x, spin is pulled to zero on pass rows, and more steps are taken (3 epochs, lr 1.5e-4, 4 cycles kept). Result: to be added.
