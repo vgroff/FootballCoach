@@ -102,7 +102,7 @@ def kick_only_counterfactuals(trainer, data: dict, anchor: dict, teachers: dict,
     return out
 
 
-_DATA_TENSORS = ("returns", "target_phase", "value_w", "kl_w", "is_cf", "bc_w", "bc_labels")
+_DATA_TENSORS = ("returns", "target_phase", "value_w", "kl_w", "is_cf", "bc_w", "bc_labels", "bc_pass")
 _DATA_DICTS = ("obs", "anchor", "actions")
 
 
@@ -207,6 +207,8 @@ def build_copies(obs: dict, returns: torch.Tensor, phases: tuple[int, int], coun
         # Role BC (attach_role_bc): none by default.
         "bc_w": torch.zeros(total),
         "bc_labels": torch.zeros(total, _bc_label_dim()),
+        # 1 = a pass-teacher row (attach_pass_bc): trained on the kick groups only.
+        "bc_pass": torch.zeros(total),
     }
 
 
@@ -309,10 +311,17 @@ def role_bc_loss(trainer, d, e, mb: dict, label_smoothing: float) -> tuple[torch
     # "don't kick / don't tackle" labels would only drag the trunk.
     groups = getattr(trainer, "_role_bc_groups", None)
     logged_rows = split["rows_logged"]
-    if groups:
+    is_pass = mb.get("bc_pass")
+    has_pass = is_pass is not None and bool((is_pass > 0).any())
+    if groups or has_pass:
         from footballcoach.ai.ppo.bc import GROUP_ROW_COLUMNS
-        cols = [i for i, g in enumerate(GROUP_ROW_COLUMNS) if g in groups]
-        rows, logged_rows = rows[:, cols], logged_rows[:, cols]  # the log reports what is trained
+        use = torch.tensor([float(not groups or g in groups) for g in GROUP_ROW_COLUMNS], device=w.device)
+        use = use.expand_as(rows)
+        if has_pass:
+            # Pass-teacher rows: the kick heads only (gate, power, aim).
+            kick = torch.tensor([float(g.startswith("kick")) for g in GROUP_ROW_COLUMNS], device=w.device)
+            use = torch.where((is_pass > 0).unsqueeze(1), kick.expand_as(rows), use)
+        rows, logged_rows = rows * use, logged_rows * use  # the log reports what is trained
     train = (rows.sum(dim=1) * w * m).sum() / denom
     logged = (logged_rows.sum(dim=1) * w * m).sum() / denom
     return train, logged
@@ -361,6 +370,7 @@ def _slice(data: dict, idx: torch.Tensor, device) -> dict:
         "kl_w": data["kl_w"][idx].to(device),
         "bc_w": data["bc_w"][idx].to(device),
         "bc_labels": data["bc_labels"][idx].to(device),
+        "bc_pass": data["bc_pass"][idx].to(device),
     }
 
 
@@ -511,6 +521,53 @@ def attach_role_bc(data: dict, batch: dict, role_bc: dict) -> None:
     data["kl_w"][:n][mask] = 0.0
 
 
+def pass_teacher_rows(obs: dict, batch: dict) -> torch.Tensor:
+    """(N,) bool over the REAL rollout rows: the ball carrier's decisions where
+    the pass teacher (role_experts.PassModelExpert) wants a pass."""
+    from footballcoach.ai.ppo.bc import _I_PASS, _I_VALID
+    labels = batch.get("bc_labels")
+    if labels is None or len(labels) != len(obs["self_feat"]):
+        raise ValueError("distill_pretrain pass_bc_coeff: the rollout carries no per-row BC labels")
+    return ((labels[:, _I_VALID] > 0.5) & (labels[:, _I_PASS] > 0.5)
+            & (obs["self_feat"][:, _player_field("has_possession")] > 0.5))
+
+
+def attach_pass_bc(data: dict, batch: dict, coeff: float) -> None:
+    """In place, after attach_role_bc: the pass teacher's rows are taught its
+    kick (gate, direction, power) with weight ``coeff`` instead of the network
+    teacher."""
+    if coeff <= 0.0:
+        return
+    n = int((~data["is_cf"]).sum())
+    mask = pass_teacher_rows({k: v[:n] for k, v in data["obs"].items()}, batch)
+    data["bc_pass"][:n] = mask.float()
+    data["bc_w"][:n][mask] = float(coeff)
+    data["kl_w"][:n][mask] = 0.0
+
+
+def pass_report_line(trainer, data: dict, batch_size: int, max_rows: int = 40000) -> str:
+    """How the student plays the pass teacher's rows: P(kick), the median 3D
+    angle between the kick directions (deg) and the mean power error, no grad."""
+    from footballcoach.ai.ppo.bc import _I_KICK_DIR_X, _I_KICK_DIR_Y, _I_KICK_DIR_Z, _I_KICK_POWER
+    rows = report_rows(torch.nonzero(data["bc_pass"] > 0).squeeze(-1), max_rows)
+    if len(rows) == 0:
+        return "no pass-teacher rows"
+    pk, ang, dp = [], [], []
+    with torch.no_grad():
+        for s in range(0, len(rows), batch_size):
+            mb = _slice(data, rows[s:s + batch_size], trainer.device)
+            _, e = _student_forward(trainer, mb["obs"])
+            lab = mb["bc_labels"]
+            want = torch.nn.functional.normalize(lab[:, [_I_KICK_DIR_X, _I_KICK_DIR_Y, _I_KICK_DIR_Z]], dim=-1)
+            got = torch.nn.functional.normalize(e.kick_direction, dim=-1)
+            pk.append(torch.sigmoid(e.kick_logit).reshape(-1))
+            ang.append(torch.rad2deg(torch.arccos((want * got).sum(-1).clamp(-1, 1))))
+            head = trainer._kick_power_head(e.kick_power, trainer.execution_net.kick_power_log_std)
+            dp.append((head.to_physical(head.dist.mean).reshape(-1) - lab[:, _I_KICK_POWER]).abs())
+    return (f"n={int((data['bc_pass'] > 0).sum())}  P(kick)={float(torch.cat(pk).mean()):.3f}  "
+            f"direction error median {float(torch.cat(ang).median()):.1f} deg  |power error|={float(torch.cat(dp).mean()):.3f}")
+
+
 def bc_report(trainer, data: dict, batch_size: int, smoothing: float, max_rows: int = 40000,
               unweighted: bool = False) -> float:
     """Mean LOGGED role-BC loss (frozen decision heads left out, see
@@ -605,6 +662,9 @@ def distill_pretrain(trainer, phase_id: int, cfg: Optional[dict] = None, checkpo
         else:
             role_bc[r] = (float(c), False)
     smoothing = float(cfg.get("bc_label_smoothing", 0.0))
+    # pass_bc_coeff (0 = off): weight of the pass teacher's kick labels
+    # (needs curriculum.<phase>.pass_teacher; attach_pass_bc).
+    pass_coeff = float(cfg.get("pass_bc_coeff") or 0.0)
     # Role-BC-only loss options (role_bc_loss): fit the move direction only on
     # rows whose label moves, and/or its own direction weight (default: bc's).
     overrides = {}
@@ -673,9 +733,13 @@ def distill_pretrain(trainer, phase_id: int, cfg: Optional[dict] = None, checkpo
                 if role_bc and cfg["counterfactual"]:
                     bc_rows, _ = role_bc_rows(o, b, role_bc)
                     cf_rows = (~bc_rows) if cf_rows is None else (cf_rows & ~bc_rows)
+                if pass_coeff > 0.0 and cfg["counterfactual"]:
+                    p_rows = pass_teacher_rows(o, b)
+                    cf_rows = (~p_rows) if cf_rows is None else (cf_rows & ~p_rows)
                 d = build_copies(o, r, phases, bool(cfg["counterfactual"]), float(cfg["counterfactual_weight"]),
                                  counterfactual_rows=cf_rows)
                 attach_role_bc(d, b, role_bc)
+                attach_pass_bc(d, b, pass_coeff)
                 d["anchor"] = smooth_bernoulli_targets(
                     kick_only_counterfactuals(trainer, d, teacher_anchor(trainer, d["obs"], d["target_phase"], teachers, bs),
                                               teachers, cfg["counterfactual_kick_only_phases"], bs),
@@ -730,6 +794,8 @@ def distill_pretrain(trainer, phase_id: int, cfg: Optional[dict] = None, checkpo
             if role_bc:
                 log.info(f"  [distill pretrain] role BC rows: {int((data['bc_w'] > 0).sum())}  "
                          f"bc loss before={bc_report_line(trainer, data, bs, smoothing)}")
+            if pass_coeff > 0.0:
+                log.info(f"  [distill pretrain] pass teacher before: {pass_report_line(trainer, data, bs)}")
             # DAgger aggregation (aggregate_cycles > 1): fit on this cycle's rows
             # plus the last (aggregate_cycles - 1) cycles' rows.
             fit = concat_data(history + [data])
@@ -767,6 +833,10 @@ def distill_pretrain(trainer, phase_id: int, cfg: Optional[dict] = None, checkpo
             log_report(f"cycle {cycle + 1} after", report)
             if role_bc:
                 log.info(f"  [distill pretrain] bc loss after={bc_report_line(trainer, data, bs, smoothing)}")
+            if pass_coeff > 0.0:
+                log.info(f"  [distill pretrain] pass teacher after: {pass_report_line(trainer, data, bs)}")
+                if hold is not None:
+                    log.info(f"  [distill pretrain] pass teacher held-out: {pass_report_line(trainer, hold, bs)}")
             del fit
             if keep > 1:
                 history = (history + [as_history(data)])[-(keep - 1):]

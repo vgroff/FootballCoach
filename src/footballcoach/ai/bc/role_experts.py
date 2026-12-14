@@ -209,3 +209,81 @@ class RulesExpert:
                 for k in [k for k in d if k not in saved]:
                     del d[k]
                 d.update(saved)
+
+
+def pass_teacher_config(phase_config_key: str) -> Optional[dict]:
+    """curriculum.<phase>.pass_teacher (off when absent / null): {"model":
+    path, "margin", "pessimism", "min_receive_prob"}, see PassModelExpert."""
+    from footballcoach.ai.config import load_ai_config
+    cfg = ((load_ai_config().get("curriculum") or {}).get(phase_config_key) or {}).get("pass_teacher")
+    if not cfg:
+        return None
+    cfg = {k: v for k, v in cfg.items() if not k.startswith("_")}
+    unknown = set(cfg) - {"model", "margin", "pessimism", "min_receive_prob"}
+    if unknown or "model" not in cfg:
+        raise ValueError(f"{phase_config_key}.pass_teacher: needs 'model'; unknown key(s) {sorted(unknown)}")
+    return cfg
+
+
+class PassModelExpert(RulesExpert):
+    """RulesExpert for an attacker who has a teammate, except ON THE BALL: there
+    the pass model (ai/bc/pass_model.py, agent_plans/passing_2v2.md) decides.
+    When it prefers a pass by ``margin`` while the teammate is onside, the label
+    is that kick, marked with the ``pass_`` head; otherwise the label is invalid
+    (the refit keeps its network teacher on those rows). Off the ball and in
+    trials without a teammate: the rules AI's own label, unchanged."""
+
+    def __init__(self, rules_ai, opening_order, player, cfg: dict) -> None:
+        super().__init__(rules_ai, opening_order, player)
+        self._cfg = cfg
+
+    def label(self, player: "Player", match: "Match") -> "BCLabel":
+        label = super().label(player, match)   # always asked: its memory follows the episode
+        if match.ball.possessed_by != player.player_id:
+            return label
+        kick = self._pass(player, match)
+        if kick is None:
+            from footballcoach.ai.ppo.bc import BCLabel
+            return BCLabel.invalid()
+        return self._pass_label(player, match, kick)
+
+    def _pass(self, player, match) -> Optional[dict]:
+        import numpy as np
+        from footballcoach.ai.bc.pass_model import load_pass_model
+        from footballcoach.engine.offside import attacking_direction_sign
+        from footballcoach.rules_ai import RulesAttackerAI
+
+        mates = [p for p in match.players if p.team == player.team and p is not player and not p.is_goalkeeper]
+        opps = [p for p in match.players if p.team != player.team]
+        keepers = [p for p in opps if p.is_goalkeeper]
+        outfield = [p for p in opps if not p.is_goalkeeper]
+        if len(mates) != 1 or len(keepers) != 1 or len(outfield) != 1 or not isinstance(self.core, RulesAttackerAI):
+            return None
+        beyond = self.core._beyond_line(mates[0], match)
+        if beyond >= 0.0:
+            return None     # offside if played now
+        seed = int(abs(player.position.x * 1e4)) * 1_000_003 + int(abs(player.position.y * 1e4)) + match.tick_index
+        c = self._cfg
+        return load_pass_model(str(c["model"])).choose(
+            {"carrier": player, "mate": mates[0], "defender": outfield[0], "keeper": keepers[0]},
+            attacking_direction_sign(player.team), beyond, match.time_s, match.pitch.half_length, match.pitch.half_width,
+            np.random.default_rng(seed), margin=float(c.get("margin", 0.1)), pessimism=float(c.get("pessimism", 1.0)),
+            min_receive_prob=float(c.get("min_receive_prob", 0.0)))
+
+    @staticmethod
+    def _pass_label(player, match, kick: dict) -> "BCLabel":
+        import math
+
+        import numpy as np
+
+        from footballcoach.ai.bc.order_labels import _ai_type_of, _opponent_ai_type
+        from footballcoach.ai.ppo.bc import BCLabel
+        c = math.cos(kick["pitch"])
+        return BCLabel(
+            pass_=1.0, kick_this_tick=1.0,
+            kick_direction=np.array([c * math.cos(kick["yaw"]), c * math.sin(kick["yaw"]), math.sin(kick["pitch"])],
+                                    dtype=np.float32),
+            kick_power_fraction=kick["power"], kick_spin=np.zeros(3, dtype=np.float32),
+            ai_type=_ai_type_of(player.ai), opponent_ai_type=_opponent_ai_type(player, match),
+            heading_sin=math.sin(player.heading_rad), heading_cos=math.cos(player.heading_rad),
+        )

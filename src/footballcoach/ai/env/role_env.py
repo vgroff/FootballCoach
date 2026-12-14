@@ -154,6 +154,8 @@ class RoleScenarioEnv(ScenarioEnv):
             if phase in PHASES_BY_ID else {}
         )
         self._bc_source_of_player: dict[str, int] = {}
+        from footballcoach.ai.bc.role_experts import pass_teacher_config
+        self._pass_teacher = (pass_teacher_config(PHASES_BY_ID[phase].config_key) if phase in PHASES_BY_ID else None)
         # Keeper save-target shaping (reward.<phase>.shaping.goalkeeper,
         # _keeper_shaping_tick): coefficient per metre (0 = off) and the
         # keeper's distance to his save target on the previous gated tick.
@@ -249,8 +251,14 @@ class RoleScenarioEnv(ScenarioEnv):
             if source:
                 # The role's rules AI and its opening order, as the scenario
                 # built them, BEFORE the neural AI replaces them below.
-                from footballcoach.ai.bc.role_experts import RulesExpert
-                label_fn = RulesExpert(player.ai, player.current_order, player).label
+                from footballcoach.ai.bc.role_experts import PassModelExpert, RulesExpert
+                # curriculum.<phase>.pass_teacher (off by default): an attacker
+                # with a teammate is taught his passes by the pass model.
+                has_mate = sum(r == self.roles[pid] for r in self.episode_roles.values()) > 1
+                if self._pass_teacher is not None and self.roles[pid] == "attacker" and has_mate:
+                    label_fn = PassModelExpert(player.ai, player.current_order, player, self._pass_teacher).label
+                else:
+                    label_fn = RulesExpert(player.ai, player.current_order, player).label
             else:
                 label_fn = self.bc_label_fn if pid == self.trainee_player_id else None
             player.ai = NeuralPlayerAI(
