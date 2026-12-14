@@ -51,7 +51,13 @@ def mixed_config(tmp_path, monkeypatch):
     yield live
 
 
-def test_one_mixed_cycle_collects_both_phases_and_logs_them(mixed_config, caplog):
+def test_one_mixed_cycle_collects_both_phases_and_logs_them(mixed_config, monkeypatch, tmp_path, caplog):
+    # 1v2 trials with one line-up, whatever the live config's 2v2 share: the run is too short to draw every one.
+    import json as _json
+    p2 = mixed_config["curriculum"]["phase2"]
+    monkeypatch.setitem(p2, "scenario_kwargs", {**p2["scenario_kwargs"], "second_attacker_prob": 0.0})
+    monkeypatch.setitem(p2, "controllers", {"attacker": {"neural": 1}, "defender": {"neural": 1}, "goalkeeper": {"rules": 1}})
+    (tmp_path / "ai_config.json").write_text(_json.dumps(mixed_config))
     from footballcoach.ai.curriculum.mix import validate_training_mix
     from footballcoach.ai.curriculum.phases import PHASES_BY_ID
     from footballcoach.ai.ppo.ppo_trainer import PPOTrainer

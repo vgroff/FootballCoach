@@ -171,3 +171,20 @@ def test_run_rows_get_the_rules_run_as_their_kl_target():
     assert torch.sigmoid(d["anchor"]["exec_move_logit"]).reshape(-1).tolist() == pytest.approx([.98, .02, .5, .5], abs=1e-4)
     assert torch.allclose(d["anchor"]["move_direction"][:2], torch.tensor([[.6, .8], [.6, .8]]))
     assert d["anchor"]["move_direction"][2:].eq(1).all() and d["anchor"]["kick_logit"].eq(1).all()
+
+
+def test_slice_parts_gives_the_concatenated_rows():
+    from footballcoach.ai.ppo.distill_pretrain import _DATA_DICTS, _DATA_TENSORS, _slice, concat_data, slice_parts
+
+    def part(a, n):
+        x = torch.arange(a, a + n).float()
+        return {**{k: x.clone() for k in _DATA_TENSORS}, **{d: {"v": x[:, None] * 2} for d in _DATA_DICTS}}
+    parts = [part(0, 5), part(5, 3), part(8, 4)]
+    idx = torch.tensor([11, 0, 6, 4, 8])
+    got, want = slice_parts(parts, idx, "cpu"), _slice(concat_data(parts), idx.sort().values, "cpu")
+    order = got["returns"].argsort()
+    for k in want:
+        if isinstance(want[k], dict):
+            assert torch.equal(got[k]["v"][order], want[k]["v"])
+        else:
+            assert torch.equal(got[k][order], want[k]), k

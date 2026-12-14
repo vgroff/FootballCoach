@@ -98,4 +98,20 @@ sees a real pass in the student's own rollouts; his run was taught with the soft
 ball, where the pass model was never trained (a likely, untested reason for the worse finishing after a received pass: 34% vs 62%).
 
 **run90**: half the 2v2 episodes PLAY the teacher's passes (`pass_teacher.play_prob`, refit only, PPO refuses it), the run goes through the KL
-(`role_bc_kl_weight`), flat passes only, pass labels for A only, lr 7e-5, carrier's no-pass rows weigh 8x. Result: to be added.
+(`role_bc_kl_weight`), flat passes only, pass labels for A only, lr 7e-5, carrier's no-pass rows weigh 8x. **Stopped in cycle 3: out of memory** (63 GB; now fixed, `slice_parts`) and under-trained (the fit KL still fell
+8.6 -> 7.4 -> 6.8 over cycle 2's three epochs). Cycle 2, "hard", teacher's flat passes, 120-150 matches per row (`cross_parts.py`):
+
+| B | B first on the ball |
+|---|---|
+| network | 21% (run89: 9%) |
+| rules until the kick, then network | 26% |
+| network until the kick, then rules | **88%** |
+
+So his position is fine; his reaction to the ball in flight is what is missing. Goals, all network: 17% (run87 37%). Drift vs run87 0.64 / 1.15
+(phase 2 real / cf), phase 1 0.72. run87's B mostly stood still (the rules run moves in ~87% of those decisions).
+
+**run91**: 10 epochs, batch 4000, 2 cycles kept, rows with the ball in flight weigh 6x. Result: to be added.
+
+## PPO after the refit (user, 2026-12-14): ~70% of matches fully neural 2v2
+Phase 2 plays ~82% of the matches at phase mix 0.35 / 0.65 (run87: 7292 of 8895 episodes); `second_attacker_prob` 0.85 gives 70% 2v2, and
+`controllers_2v2` must make attacker, defender and goalkeeper all neural. Also set `pass_teacher` to null.

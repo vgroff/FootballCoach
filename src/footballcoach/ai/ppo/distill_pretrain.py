@@ -111,7 +111,7 @@ def concat_data(parts: list) -> dict:
     dicts, row-wise."""
     if len(parts) == 1:
         return parts[0]
-    out = {k: torch.cat([p[k] for p in parts]) for k in _DATA_TENSORS}
+    out = {k: torch.cat([p[k] for p in parts]) for k in _DATA_TENSORS if k in parts[0]}   # a minibatch carries fewer
     for d in _DATA_DICTS:
         out[d] = {k: torch.cat([p[d][k] for p in parts]) for k in parts[0][d]}
     return out
@@ -371,6 +371,21 @@ def _slice(data: dict, idx: torch.Tensor, device) -> dict:
     }
 
 
+def slice_parts(parts: list, idx: torch.Tensor, device) -> dict:
+    """One minibatch from several cycles' datasets, ``idx`` counting through
+    them in order: the rows of ``_slice(concat_data(parts), idx)``, grouped by
+    part. No concatenated copy of the history (4 cycles of 830k rows took the
+    refit to 63 GB and the machine out of memory, run90)."""
+    out, start = [], 0
+    for p in parts:
+        n = len(p["returns"])
+        local = idx[(idx >= start) & (idx < start + n)] - start
+        if len(local):
+            out.append(_slice(p, local, device))
+        start += n
+    return concat_data(out)
+
+
 def report_rows(rows: torch.Tensor, max_rows: int, seed: int = 0) -> torch.Tensor:
     """At most ``max_rows`` of ``rows`` for a report: all of them when they
     fit, else a seeded random sample (kept in rollout order). Replaces taking
@@ -577,13 +592,17 @@ def attach_pass_targets(trainer, data: dict, batch: dict, coeff: float, on_ball_
 RUN_TARGET_PROB = 0.98    # the move / sprint gates' target on an off-ball run row
 
 
-def attach_run_targets(data: dict, weight: float) -> None:
+def attach_run_targets(data: dict, weight: float, pass_flight_weight: Optional[float] = None) -> None:
     """In place, after attach_role_bc and the teacher anchor: teach the role-BC
     rows (the rules attacker's off-ball run) through the KL instead of the
     cosine BC loss, as attach_pass_targets does for passes: the anchor's
     exec_move / sprint / move_direction become the label's, every other head
     keeps the network teacher, kl_w = ``weight``, bc_w = 0. Rows without a
-    valid label go back to the plain network teacher (kl_w 1)."""
+    valid label go back to the plain network teacher (kl_w 1).
+    ``pass_flight_weight`` (default = weight): for the rows with the ball loose,
+    i.e. a team-mate's kick on its way: the few decisions that settle whether he
+    receives it (run90 cycle 2: 21% with the network, 88% when the rules AI took
+    over at the kick)."""
     from footballcoach.ai.ppo.bc import _I_DIR_X, _I_DIR_Y, _I_EXEC_MOVE, _I_SPRINT, _I_VALID
     if weight <= 0.0:
         return
@@ -595,6 +614,8 @@ def attach_run_targets(data: dict, weight: float) -> None:
     data["bc_w"][rows] = 0.0
     data["kl_w"][rows] = 1.0
     data["kl_w"][ok] = float(weight)
+    if pass_flight_weight is not None:
+        data["kl_w"][ok & (data["obs"]["ball_feat"][:, _ball_field("is_loose")] > 0.5)] = float(pass_flight_weight)
     data["bc_run"][ok] = 1.0
     anchor, hi = data["anchor"], math.log(RUN_TARGET_PROB / (1.0 - RUN_TARGET_PROB))
     for key, col in (("exec_move_logit", _I_EXEC_MOVE), ("sprint_logit", _I_SPRINT)):
@@ -795,6 +816,7 @@ def distill_pretrain(trainer, phase_id: int, cfg: Optional[dict] = None, checkpo
     # role_bc_kl_weight (0 = off): teach the role-BC rows through the KL with
     # this weight instead of the BC loss (attach_run_targets).
     run_weight = float(cfg.get("role_bc_kl_weight") or 0.0)
+    flight_weight = cfg.get("role_bc_pass_flight_kl_weight")
     # Role-BC-only loss options (role_bc_loss): fit the move direction only on
     # rows whose label moves, and/or its own direction weight (default: bc's).
     overrides = {}
@@ -873,7 +895,7 @@ def distill_pretrain(trainer, phase_id: int, cfg: Optional[dict] = None, checkpo
                     kick_only_counterfactuals(trainer, d, teacher_anchor(trainer, d["obs"], d["target_phase"], teachers, bs),
                                               teachers, cfg["counterfactual_kick_only_phases"], bs),
                     float(cfg["label_smoothing"]))
-                attach_run_targets(d, run_weight)
+                attach_run_targets(d, run_weight, flight_weight)
                 attach_pass_targets(trainer, d, b, pass_coeff, pass_on_ball_weight)
                 d["actions"] = soft_actions(d["anchor"], len(d["returns"]))
                 phys = trainer._precompute_physics_full({f"obs/{k}": v for k, v in d["obs"].items()}, bs)
@@ -931,8 +953,8 @@ def distill_pretrain(trainer, phase_id: int, cfg: Optional[dict] = None, checkpo
                 log.info(f"  [distill pretrain] pass teacher before: {pass_report_line(trainer, data, bs)}")
             # DAgger aggregation (aggregate_cycles > 1): fit on this cycle's rows
             # plus the last (aggregate_cycles - 1) cycles' rows.
-            fit = concat_data(history + [data])
-            n = len(fit["returns"])
+            fit = history + [data]
+            n = sum(len(p["returns"]) for p in fit)
             if history:
                 log.info(f"  [distill pretrain] fitting {n} rows: this cycle {n_new} + {len(history)} earlier cycle(s) "
                          f"{n - n_new} (KL only: their returns are another student's)")
@@ -940,7 +962,7 @@ def distill_pretrain(trainer, phase_id: int, cfg: Optional[dict] = None, checkpo
                 perm = torch.randperm(n)
                 vals, kls, bcs = [], [], []
                 for s in range(0, n, bs):
-                    mb = _slice(fit, perm[s:s + bs], trainer.device)
+                    mb = slice_parts(fit, perm[s:s + bs], trainer.device)
                     loss, vloss, kl, bcl = minibatch_loss(trainer, mb, ret_std, float(cfg["kl_coef"]),
                                                           float(cfg["value_coef"]), smoothing)
                     for g in opt.param_groups:
@@ -968,6 +990,8 @@ def distill_pretrain(trainer, phase_id: int, cfg: Optional[dict] = None, checkpo
                 log.info(f"  [distill pretrain] off-ball run held-out: {run_report_line(trainer, hold if hold is not None else data, bs)}")
             elif role_bc:
                 log.info(f"  [distill pretrain] bc loss after={bc_report_line(trainer, data, bs, smoothing)}")
+            if run_weight > 0.0:
+                log.info(f"  [distill pretrain] off-ball run after (fitted rows): {run_report_line(trainer, data, bs)}")
             if pass_coeff > 0.0:
                 log.info(f"  [distill pretrain] pass teacher after: {pass_report_line(trainer, data, bs)}")
                 log.info(f"  [distill pretrain] no-pass on-ball rows after: {on_ball_kick_line(trainer, data, bs)}")
