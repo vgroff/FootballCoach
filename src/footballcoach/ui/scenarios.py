@@ -2061,6 +2061,7 @@ def _make_phase2_2v2_viewer_scenario():
         cfg = load_ai_config().get("curriculum", {}).get("phase2", {})
         kw = dict(cfg.get("scenario_kwargs") or {})
         kw["attribute_tiers"] = {"attacker": [tier_a], "attacker_2": [tier_b], "defender": [tier_def], "keeper": [tier_gk]}
+        kw.pop("attribute_tiers_2v2", None)     # training's 2v2-only tiers would win over the pickers above
         kw.update(second_attacker_prob=1.0, no_keeper_prob=0.0,
                   attacker_start_min_m=float(min(a_start_min_m, a_start_max_m)),
                   attacker_start_max_m=float(max(a_start_min_m, a_start_max_m)),

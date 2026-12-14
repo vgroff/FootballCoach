@@ -174,19 +174,25 @@ PHASE_2_1V2 = CurriculumPhase(
         # "2v2" (agent_plans/phase2_2v2_plan.md section 7): always a second
         # attacker. The specs above pin second_attacker_prob 0.0, so they stay
         # comparable with every run before it existed.
+        # attribute_tiers_2v2 None: always the regular attribute_tiers, whatever
+        # 2v2-only tiers training uses (all_neural_train_tiers_2v2 measures those).
         {"name": "rules_baseline_2v2", "controllers": {"attacker": "rules", "defender": "rules", "goalkeeper": "rules"},
-         "scenario_kwargs": {"no_keeper_prob": 0.0, "second_attacker_prob": 1.0}},
+         "scenario_kwargs": {"no_keeper_prob": 0.0, "second_attacker_prob": 1.0, "attribute_tiers_2v2": None}},
         {"name": "attackers_vs_rules_2v2", "controllers": {"attacker": "neural", "defender": "rules", "goalkeeper": "rules"},
-         "scenario_kwargs": {"no_keeper_prob": 0.0, "second_attacker_prob": 1.0}},
+         "scenario_kwargs": {"no_keeper_prob": 0.0, "second_attacker_prob": 1.0, "attribute_tiers_2v2": None}},
         # Probe P2: a rules attacker on the ball, the neural second attacker.
         {"name": "b_neural_a_rules_2v2",
          "controllers": {"attacker": "rules", "attacker_2": "neural", "defender": "rules", "goalkeeper": "rules"},
-         "scenario_kwargs": {"no_keeper_prob": 0.0, "second_attacker_prob": 1.0}},
+         "scenario_kwargs": {"no_keeper_prob": 0.0, "second_attacker_prob": 1.0, "attribute_tiers_2v2": None}},
         {"name": "defender_vs_rules_2v2", "controllers": {"attacker": "rules", "defender": "neural", "goalkeeper": "rules"},
-         "scenario_kwargs": {"no_keeper_prob": 0.0, "second_attacker_prob": 1.0}},
+         "scenario_kwargs": {"no_keeper_prob": 0.0, "second_attacker_prob": 1.0, "attribute_tiers_2v2": None}},
         {"name": "keeper_vs_rules_2v2", "controllers": {"attacker": "rules", "defender": "rules", "goalkeeper": "neural"},
-         "scenario_kwargs": {"no_keeper_prob": 0.0, "second_attacker_prob": 1.0}},
+         "scenario_kwargs": {"no_keeper_prob": 0.0, "second_attacker_prob": 1.0, "attribute_tiers_2v2": None}},
         {"name": "all_neural_2v2", "controllers": {"attacker": "neural", "defender": "neural", "goalkeeper": "neural"},
+         "scenario_kwargs": {"no_keeper_prob": 0.0, "second_attacker_prob": 1.0, "attribute_tiers_2v2": None}},
+        # As trained, on the config's own 2v2 tiers (agent_plans/passing_2v2.md).
+        {"name": "all_neural_train_tiers_2v2",
+         "controllers": {"attacker": "neural", "defender": "neural", "goalkeeper": "neural"},
          "scenario_kwargs": {"no_keeper_prob": 0.0, "second_attacker_prob": 1.0}},
     ],
     optional_roles=frozenset({"goalkeeper"}),
