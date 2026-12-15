@@ -319,3 +319,19 @@ def test_the_per_head_cap_tames_each_head_on_its_own():
     assert gx[0].item() == pytest.approx(gx0[0].item() / 11.0)      # kl 100, cap 10
     assert gy[0].item() == pytest.approx(gy0[0].item() / 1.1)       # kl 1: nearly untouched
     assert gx[1].item() == pytest.approx(gx0[1].item()) and gy[1].item() == pytest.approx(gy0[1].item())
+
+
+def test_epoch_rows_repeat_the_on_ball_rows_across_parts():
+    from footballcoach.ai.ppo.distill_pretrain import _player_field, epoch_rows
+
+    def part(n, on_ball, cf=()):
+        sf, of = torch.zeros(n, 80), torch.zeros(n, 3, 80)
+        of[:, 0, _player_field("exists")] = of[:, 0, _player_field("is_own_team")] = 1.0
+        sf[list(on_ball), _player_field("has_possession")] = 1.0
+        is_cf = torch.zeros(n, dtype=torch.bool)
+        is_cf[list(cf)] = True
+        return {"returns": torch.zeros(n), "is_cf": is_cf, "obs": {"self_feat": sf, "other_feat": of}}
+    parts = [part(4, [1], cf=[3]), part(3, [0, 2])]
+    parts[0]["obs"]["self_feat"][3, _player_field("has_possession")] = 1.0     # a counterfactual copy: not repeated
+    assert epoch_rows(parts, 1).tolist() == list(range(7))
+    assert sorted(epoch_rows(parts, 3).tolist()) == sorted(list(range(7)) + [1, 4, 6] * 2)

@@ -834,16 +834,47 @@ def composition(obs: dict, track_ids, phases: tuple[int, int], stats: dict) -> s
     return "  ".join(parts) + "  |  phase-1 episodes vs " + "  ".join(f"{k} {v}" for k, v in opp.items())
 
 
+def on_ball_rows(data: dict) -> torch.Tensor:
+    """(N,) bool: real rows (not counterfactual copies) of a player ON the ball
+    with an outfield teammate -- the pass teacher's rows and the "no pass here"
+    rows around them."""
+    sf, of = data["obs"]["self_feat"], data["obs"]["other_feat"]
+    mate = ((of[:, :, _player_field("exists")] > 0.5) & (of[:, :, _player_field("is_own_team")] > 0.5)
+            & (of[:, :, _player_field("is_goalkeeper")] < 0.5)).any(dim=1)
+    real = ~data["is_cf"] if "is_cf" in data else torch.ones(len(sf), dtype=torch.bool)
+    return real & mate & (sf[:, _player_field("has_possession")] > 0.5)
+
+
+def epoch_rows(parts: list, on_ball_repeat: int) -> torch.Tensor:
+    """Row indices (counting through ``parts`` in order) one epoch visits:
+    every row once, plus ``on_ball_repeat - 1`` extra visits of each on-ball
+    row (on_ball_rows). Repeating, not up-weighting: a minibatch of 4000 held
+    ~17 pass rows, and Adam scales its step to the whole gradient, so a weight
+    x20 barely moved them while x20 visits did (agent_plans/passing_2v2.md
+    part 10)."""
+    n = sum(len(p["returns"]) for p in parts)
+    idx = torch.arange(n)
+    if on_ball_repeat > 1:
+        off, extra = 0, []
+        for p in parts:
+            extra.append(torch.nonzero(on_ball_rows(p)).squeeze(-1) + off)
+            off += len(p["returns"])
+        idx = torch.cat([idx, torch.cat(extra).repeat(on_ball_repeat - 1)])
+    return idx
+
+
 def fit_cycle(trainer, opt, params: list, parts: list, ret_std: float, cfg: dict, smoothing: float, step: int,
               after_epoch) -> int:
     """One cycle's optimisation over ``parts`` (datasets, newest last); returns
     the run's optimiser step count. ``after_epoch(epoch, kl, bc, value)`` gets
-    the epoch's mean losses."""
-    n, bs = sum(len(p["returns"]) for p in parts), int(cfg["batch_size"])
+    the epoch's mean losses. ``on_ball_repeat`` (cfg, default 1): see epoch_rows."""
+    bs = int(cfg["batch_size"])
+    rows = epoch_rows(parts, int(cfg.get("on_ball_repeat") or 1))
+    n = len(rows)
     cap = cfg.get("taught_row_kl_cap")
     cycle_i, cycle_n = 0, int(cfg["epochs"]) * math.ceil(n / bs)
     for epoch in range(int(cfg["epochs"])):
-        perm = torch.randperm(n)
+        perm = rows[torch.randperm(n)]
         vals, kls, bcs = [], [], []
         for s in range(0, n, bs):
             mb = slice_parts(parts, perm[s:s + bs], trainer.device)
