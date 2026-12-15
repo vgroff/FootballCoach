@@ -201,3 +201,14 @@ whole matches, and pass weight 0 if goals stay under ~30% (B learns to receive, 
 **run93** (pass weight 1): cycle 1 drift 0.19 real / 0.21 cf, B's run direction 2.4 deg (mate on ball) / 6.6 deg (pass on its way); 200
 matches against run87's defence: 25% goals, as the stored-batch test predicted. Stopped. **run94**: the same with pass weight 0 (pass rows
 out of the fit, A's other on-ball rows still at weight 4). A's passes are left to PPO, with a B who now runs and receives.
+
+run94 cycle 1 (drift 0.13 real / 0.16 cf; B's run direction 2.7 / 7.0 deg):
+
+| check | run87 | run94 cycle 1 |
+|---|---|---|
+| "viewer", 200, against run87's defence: goals | 36% | 36% (dribble touches got back 48, run87 65) |
+| hard, 150, teacher plays A's passes, network B: B first / goals | 19% / 18% | **50% / 31%** |
+| hard, 150, all network: goals | 37% (200) | 41% |
+
+A keeps his play, B now runs onto and receives passes. A does not pass on his own yet (in the teacher's pass moments he shoots):
+that is for PPO.
