@@ -221,3 +221,33 @@ From `phase2_run94/cycle2.pt`, phase mix 1:0.35,2:0.65, 300M steps (as run87). `
 always neural with a second attacker (~70% of matches fully neural 2v2); `pass_teacher` null; expert hold / own-touch labels off (BC
 coefficients are 0 in PPO, the labels would only cost time). Watch: share of A's kicks that go to B and reach him, goals in 2v2
 vs 1v2, phase-1 regression.
+
+# Part 10: PPO run95 did not learn to pass; why the refit cannot copy the passes (2026-12-15)
+**run95** (from run94 cycle 2, ~71% fully neural 2v2, 63 checkpoints / ~7 h): evals flat; A much better alone (53.5% goals against run87's
+defence, from 32.5%) but 3 of ~300 kicks by A reached B. Stopped (user: refit properly if no passing after 7 h).
+
+**Forced pass** (`cross_net.py`, hard, B = rules AI, 150): in the pass model's moments A must kick.
+| A's kick | B first | goals after |
+|---|---|---|
+| the pass model's exact kick | 92% | 51-65% |
+| network after pass rows (aim 6.5 deg) | 63% | 27% |
+| network without (run87 / run95, ~24 deg) | 26% | 14-18% |
+So aim precision decides; ~4.5 deg gives ~80%.
+
+**Labels are deterministic** (`labelnoise.py`, 10 seeds per moment): 100% agree, kicks 0.5 deg apart. Share of A's decisions (B onside)
+wanting a pass: hard 52%, training tiers 11-14%; at training tiers 38-40% of matches have at least one.
+
+**Stored-batch fits** (`fit_sweep_rep.py`; P(kick) wanted / not wanted, run87 0.06; goals against run87's defence, run87 36%):
+| variant | aim (forced pass) | P(kick) | goals |
+|---|---|---|---|
+| pass rows x20, weight 4 | 4.6 deg, B first 82% | 0.79 / 0.30 | 8.5% |
+| all on-ball rows x20, weight 4, 10 epochs | 4.5 deg, 76% | 0.28 / 0.10 | 19% |
+| same, 40 epochs | 4.7 deg, 79% | 0.40 / 0.09 (trained-on rows 0.49) | 20% |
+Weight alone (x20, no cap) barely helps: Adam scales the step to the whole gradient and a minibatch holds ~17 pass rows; repeating
+rows does. Over 40 epochs aim on trained-on rows reaches 1.7 deg but stays 5.7 deg held-out (too few distinct examples); the kick gate
+on pass rows plateaus near 0.5 even on trained-on rows, spread out, lower where the ball moves faster (4.1 vs 1.9 m/s; the pass model
+sees no ball state -- untested lead). In matches A now passes in wanted moments (72 hard kicks, 30 reach a one-batch network B) but also
+loses 56 kicks where no pass is wanted and dribbles less (11 touches got back, run87 65).
+
+Proposed next (awaiting the user): refit run96 = run94 + pass weight 4 + all on-ball rows x20 + 20+ epochs + hard-skewed 2v2 tiers,
+scored in matches every cycle.
