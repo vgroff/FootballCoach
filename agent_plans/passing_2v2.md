@@ -288,3 +288,6 @@ run97 pass watch (`passwatch.sh`, all network, 100 matches per tier; "passes" = 
 | 5 | 38% / 53 / 64% | 67% / 16 / 62% |
 | 10 | 39% / 53 / 64% | 66% / 8 / 62% |
 | 15 | 52% / 47 / 62% | 73% / 9 / 56% |
+| 20 | 43% / 42 / 52% | 63% / 6 / 67% |
+
+Stopped run97 at checkpoint 20 (2026-12-15 17:47): passing fell steadily at both tiers (hard 59 -> 42 passes and B first 68% -> 52%; training 17 -> 6), i.e. PPO is unlearning the refit's passing as run95 did. Next: a better refit, not more PPO from this start.
