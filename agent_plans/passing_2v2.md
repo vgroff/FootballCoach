@@ -212,3 +212,12 @@ run94 cycle 1 (drift 0.13 real / 0.16 cf; B's run direction 2.7 / 7.0 deg):
 
 A keeps his play, B now runs onto and receives passes. A does not pass on his own yet (in the teacher's pass moments he shoots):
 that is for PPO.
+
+run94 cycle 2 (drift 0.14 real / 0.26 cf): against run87's defence 32.5% (cycle 1 36%, run87 36%; +-3.4 points at 200);
+hard, teacher passes: **B first 68%, goals 45%** (run87 19% / 18%); hard, all network: 43% (run87 37%). Refit stopped in cycle 3.
+
+## PPO run95 (started 2026-12-15)
+From `phase2_run94/cycle2.pt`, phase mix 1:0.35,2:0.65, 300M steps (as run87). `controllers_2v2`: attacker, defender, goalkeeper
+always neural with a second attacker (~70% of matches fully neural 2v2); `pass_teacher` null; expert hold / own-touch labels off (BC
+coefficients are 0 in PPO, the labels would only cost time). Watch: share of A's kicks that go to B and reach him, goals in 2v2
+vs 1v2, phase-1 regression.
