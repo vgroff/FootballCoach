@@ -266,3 +266,15 @@ Checks per cycle (`akicks2.py` against run87's defence, 200; `cross_net.py` forc
 | drift p2 real / cf; p1 real | - | 0.36 / 0.69; 0.45 | 0.44 / 0.82; 0.45 | 0.33 / 0.59; 0.40 |
 
 First refit whose network passes in whole matches.
+
+| check | cycle 4 | cycle 5 |
+|---|---|---|
+| A against run87's defence: goals | 31.5% | **38.5%** |
+| ... in pass moments to B / hard kicks lost, no pass wanted | 70 of 110 / 41 | 67 of 90 / 34 |
+| hard, all network: goals / passes / B first | 39% / 85 / 62% | **44% / 84 / 73%** |
+| drift p2 real / cf; p1 real | 0.37 / 0.56; 0.39 | 0.32 / 0.69; 0.41 |
+Refit stopped in cycle 6.
+
+## PPO run97 (user's go-ahead 2026-12-15, "monitor it closely; if it forgets passing, redo the refit better")
+From `phase2_run96/cycle5.pt`, as run95 (phase mix 0.35/0.65, 300M steps, ~70% fully neural 2v2, pass teacher and expert labels off),
+2v2 tiers kept hard-skewed. Watched every few checkpoints with `cross_flat.py` net/net at hard AND training tiers (passes, B first, goals).
