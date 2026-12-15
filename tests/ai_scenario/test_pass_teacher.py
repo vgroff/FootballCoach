@@ -274,3 +274,47 @@ def test_no_rules_label_while_the_ball_is_loose_from_my_own_touch():
         ex.skip_own_loose_ball = skip
         m.ball.last_touched_by_player_id = toucher
         assert bool(ex.label(b, m).valid) == valid, (skip, toucher)
+
+
+def test_the_per_head_cap_tames_each_head_on_its_own():
+    """taught_kl_cap_per_head: on a taught row head h's gradient = plain / (1 + kl_h / cap), whatever the other heads'
+    KL; plain rows keep theirs exactly."""
+    from footballcoach.ai.ppo.distill_pretrain import minibatch_loss
+    from types import SimpleNamespace
+
+    from footballcoach.ai.ppo import distill_pretrain as dp
+
+    class T:
+        execution_net = SimpleNamespace(**{k: torch.zeros(1) for k in dp._SPREAD_KEYS})
+        _kick_spin_frozen = True
+
+        def _ppg_kl_penalty(self, d, e, anchor, g, actions, exists, row_weights, return_per_row=False,
+                            head_row_weights=None, **kw):
+            heads = {"kick_dir": e.x ** 2, "kick": e.y ** 2}
+            if head_row_weights:
+                heads = {k: v * head_row_weights[k] for k, v in heads.items()}
+            per = sum(heads.values())
+            m = (per * row_weights).sum() / row_weights.sum()
+            return (m, {}, per.detach(), {k: v.detach() for k, v in heads.items()}) if return_per_row else (m, {})
+    x = torch.tensor([10.0, 10.0], requires_grad=True)     # kick_dir KL 100 on both rows
+    y = torch.tensor([1.0, 1.0], requires_grad=True)       # kick KL 1
+    e = SimpleNamespace(x=x, y=y, value=torch.zeros(2, 1), kick_spin=torch.zeros(2, 2))
+    mb = {"obs": {"exists_mask": None}, "anchor": {}, "actions": {"kick": torch.zeros(2, 1)}, "kl_w": torch.ones(2),
+          "bc_w": torch.zeros(2), "value_w": torch.zeros(2), "returns": torch.zeros(2),
+          "bc_run": torch.zeros(2), "bc_pass": torch.tensor([1.0, 0.0])}
+    grads = {}
+    orig = dp._student_forward
+    dp._student_forward = lambda *a, **k: (None, e)
+    import footballcoach.ai.ppo.bc as bc
+    mag, edge = bc.direction_magnitude_reg, bc.bounded_head_edge_penalty
+    bc.direction_magnitude_reg = bc.bounded_head_edge_penalty = lambda *a, **k: torch.zeros(())
+    try:
+        for cap in (None, 10.0):
+            loss = minibatch_loss(T(), mb, 1.0, 1.0, 0.0, taught_row_kl_cap=cap, taught_kl_cap_per_head=True)[0]
+            grads[cap] = torch.autograd.grad(loss, (x, y))
+    finally:
+        dp._student_forward, bc.direction_magnitude_reg, bc.bounded_head_edge_penalty = orig, mag, edge
+    (gx0, gy0), (gx, gy) = grads[None], grads[10.0]
+    assert gx[0].item() == pytest.approx(gx0[0].item() / 11.0)      # kl 100, cap 10
+    assert gy[0].item() == pytest.approx(gy0[0].item() / 1.1)       # kl 1: nearly untouched
+    assert gx[1].item() == pytest.approx(gx0[1].item()) and gy[1].item() == pytest.approx(gy0[1].item())

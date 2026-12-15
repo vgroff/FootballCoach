@@ -330,7 +330,8 @@ def role_bc_loss(trainer, d, e, mb: dict, label_smoothing: float) -> tuple[torch
 
 
 def minibatch_loss(trainer, mb: dict, ret_std: float, kl_coef: float, value_coef: float,
-                   bc_label_smoothing: float = 0.0, taught_row_kl_cap: Optional[float] = None) -> tuple:
+                   bc_label_smoothing: float = 0.0, taught_row_kl_cap: Optional[float] = None,
+                   taught_kl_cap_per_head: bool = False) -> tuple:
     """(loss, value_mse_norm, kl, bc) on one minibatch dict of device tensors.
     ``kl`` covers the rows with kl_w > 0 (the frozen teachers), ``bc`` the rows
     with bc_w > 0 (a role taught by its rules AI, see role_bc).
@@ -340,14 +341,24 @@ def minibatch_loss(trainer, mb: dict, ret_std: float, kl_coef: float, value_coef
     student's narrow spreads a label he cannot predict (a run turned by 90 deg)
     costs kappa = ~136 nats, and a minority of such rows drowned all others,
     the plain teacher rows included. Done as a per-row weight 1 / (1 + kl / cap),
-    which has the same gradient; the returned ``kl`` stays the plain one."""
+    which has the same gradient; the returned ``kl`` stays the plain one.
+    ``taught_kl_cap_per_head``: the cap is applied to each head's KL on its own
+    (weight 1 / (1 + kl_head / cap)) instead of to the row's sum: a pass row's
+    ~100-nat aim miss no longer shrinks its kick gate's ~3-nat lesson with it
+    (agent_plans/passing_2v2.md part 9)."""
     d, e = _student_forward(trainer, mb["obs"])
     globals_ = {k: getattr(trainer.execution_net, k).detach() for k in _SPREAD_KEYS}
     def _kl(w, **kw):
         return trainer._ppg_kl_penalty(
             d, e, mb["anchor"], globals_, mb["actions"], mb["obs"]["exists_mask"],
             row_weights=w, detach_spread=True, soft_action_weights=True, forward_kl=True, **kw)
-    if taught_row_kl_cap:
+    if taught_row_kl_cap and taught_kl_cap_per_head:
+        kl, _, _, per_head = _kl(mb["kl_w"], return_per_row=True)
+        taught = (mb["bc_run"] > 0) | (mb["bc_pass"] > 0)
+        hw = {k: torch.where(taught, 1.0 / (1.0 + v / float(taught_row_kl_cap)), torch.ones_like(v))
+              for k, v in per_head.items()}
+        kl_train = _kl(mb["kl_w"], head_row_weights=hw)[0]
+    elif taught_row_kl_cap:
         kl, _, per_row, _ = _kl(mb["kl_w"], return_per_row=True)
         taught = (mb["bc_run"] > 0) | (mb["bc_pass"] > 0)
         w = torch.where(taught, mb["kl_w"] / (1.0 + per_row / float(taught_row_kl_cap)), mb["kl_w"])
@@ -833,7 +844,8 @@ def fit_cycle(trainer, opt, params: list, parts: list, ret_std: float, cfg: dict
         for s in range(0, n, bs):
             mb = slice_parts(parts, perm[s:s + bs], trainer.device)
             loss, vloss, kl, bcl = minibatch_loss(trainer, mb, ret_std, float(cfg["kl_coef"]), float(cfg["value_coef"]),
-                                                  smoothing, taught_row_kl_cap=cap)
+                                                  smoothing, taught_row_kl_cap=cap,
+                                                  taught_kl_cap_per_head=bool(cfg.get("taught_kl_cap_per_head", False)))
             for g in opt.param_groups:
                 g["lr"] = (warmup_lr(float(cfg["lr"]), step, int(cfg["lr_warmup_steps"]))
                            * cycle_lr_factor(cycle_i, cycle_n, float(cfg.get("lr_cycle_final_fraction", 1.0))))

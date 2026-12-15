@@ -1678,6 +1678,7 @@ class PPGMixin:
         detach_spread: bool = False,
         soft_action_weights: bool = False,
         forward_kl: bool = False,
+        head_row_weights: Optional[dict] = None,
     ) -> tuple:
         """Analytic per-head KL(current policy || anchor snapshot), for
         ``ppg_value_refit()``'s KL-anchor loss term.
@@ -1729,6 +1730,9 @@ class PPGMixin:
         saturated: its gradient sigma'(a)(a - b) vanishes (a kick logit of -20
         gets ~1e-8 against a teacher that kicks). The continuous heads are
         compared means-only at equal spreads there, where the KL is symmetric.
+        ``head_row_weights`` ({head: (N,)}, default none): a head's per-row KL is
+        multiplied by its tensor before the heads are summed (distill's per-head
+        cap on taught rows); heads not listed keep weight 1.
         """
         device = self.device
         bsz = exists_mask.shape[0]
@@ -1893,6 +1897,9 @@ class PPGMixin:
             "tackle_attempt": kl_tackle_attempt, "move_dir": kl_move_dir,
             "kick_dir": kl_kick_dir, "kick_power": kl_kick_power, "kick_spin": kl_kick_spin,
         }
+        if head_row_weights:
+            per_head = {k: (v * head_row_weights[k].to(v.dtype) if k in head_row_weights else v)
+                        for k, v in per_head.items()}
         total_per_row = sum(per_head.values())
         if row_weights is not None:
             _w = row_weights.to(device).float()

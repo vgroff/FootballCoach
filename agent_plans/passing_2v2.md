@@ -182,3 +182,18 @@ Fix: `curriculum.<phase>.expert_skip_own_loose_ball` makes `RulesExpert` return 
 player's own touch (those rows go back to the network teacher). The observation cannot tell whose touch it was; the expert can.
 Offline check on the stored batch (cap 5, lr 2e-4, the near-ball loose run rows dropped as a stand-in): goals 12% -> 23.5%, touches got
 back 6 -> 34, drift 0.16 / 0.24.
+
+# Part 9: A's pass rows cost goals (same stored batch, near-ball loose run rows dropped, lr 2e-4, cap 5)
+`akicks2.py`, "viewer" scenario, run87 defence, 200 matches. "Aimed at B" = hard kicks that are not shots, within 15 deg of B.
+
+| refit | goals | hard non-shots | aimed at B | P(kick) where a pass is wanted |
+|---|---|---|---|---|
+| run87 itself | 36% | 51 | 51% | ~0.06 |
+| no pass rows | 34% | 57 | 16% | 0.02 |
+| row cap, pass weight 1 / 4 | 26.5% / 23.5% | 73 / 102 | 22% / 56% | 0.03 / 0.09 |
+| per-head cap (`taught_kl_cap_per_head`), pass weight 1 / 4 | 27% / 18.5% | 79 / 146 | 32% / 64% | 0.06 / 0.20 |
+
+With the row cap a pass row's ~100-nat aim miss shrank the whole row, so A learned WHERE (towards B) and hardly WHEN: his ordinary
+kicks bent towards B. The per-head cap teaches the gate (0.20), but from one batch his aim is not good enough (19% within 4-5 deg) and
+the extra passes are lost. run93: per-head cap, pass weight 1, own-touch fix, several cycles (pass rows pile up); each cycle checked in
+whole matches, and pass weight 0 if goals stay under ~30% (B learns to receive, PPO learns A's passes).
