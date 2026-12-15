@@ -251,3 +251,18 @@ loses 56 kicks where no pass is wanted and dribbles less (11 touches got back, r
 
 Proposed next (awaiting the user): refit run96 = run94 + pass weight 4 + all on-ball rows x20 + 20+ epochs + hard-skewed 2v2 tiers,
 scored in matches every cycle.
+
+## run96 (refit, user's go-ahead 2026-12-15): run94 + pass rows weight 4 + on_ball_repeat 20 + 20 epochs + hard-skewed 2v2 tiers
+Checks per cycle (`akicks2.py` against run87's defence, 200; `cross_net.py` forced pass, rules B, hard 150; `cross_flat.py` all network, hard 150):
+
+| check | run87 | cycle 1 | cycle 2 | cycle 3 |
+|---|---|---|---|---|
+| A against run87's defence: goals | 36% | 23.5% | 30.5% | 32% |
+| ... A's kicks in pass moments that reach B | - | 41 / 105 | 74 / 108 | 84 / 105 |
+| ... hard kicks lost where no pass is wanted | 14 | 50 | 47 | 37 |
+| hard, all network: goals | 37% | 25% | 43% | 43% |
+| ... passes / B first / goals after | ~1 | 79 / 38% / 27% | 88 / 68% / 47% | 87 / 71% / 46% |
+| forced pass: aim / B first | ~24 deg / 26% | 4.3 deg / 78% | 4.2 / 80% | 4.8 / 78% |
+| drift p2 real / cf; p1 real | - | 0.36 / 0.69; 0.45 | 0.44 / 0.82; 0.45 | 0.33 / 0.59; 0.40 |
+
+First refit whose network passes in whole matches.
