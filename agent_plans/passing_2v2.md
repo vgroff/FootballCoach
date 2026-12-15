@@ -291,3 +291,30 @@ run97 pass watch (`passwatch.sh`, all network, 100 matches per tier; "passes" = 
 | 20 | 43% / 42 / 52% | 63% / 6 / 67% |
 
 Stopped run97 at checkpoint 20 (2026-12-15 17:47): passing fell steadily at both tiers (hard 59 -> 42 passes and B first 68% -> 52%; training 17 -> 6), i.e. PPO is unlearning the refit's passing as run95 did. Next: a better refit, not more PPO from this start.
+
+### Why run97 unlearned passing (probes, 2026-12-15, no training)
+
+Advantage probe (`adv97.py`, the trainer's own GAE rollout path, 400k phase-2 steps per checkpoint, pass teacher labelling only with play_prob 0; advantage in units of its std):
+
+| ckpt | pass-wanted rows | A passes (kick within 15 deg of label) | adv: pass / other kick / no kick | P(kick) in pass moments |
+|---|---|---|---|---|
+| run96 c5 | 3,320 | 48% | -0.02 / -0.06 / +0.01 | 0.54 |
+| run97 1 | 3,476 | 46% | +0.12 / -0.05 / +0.01 | 0.52 |
+| run97 10 | 6,414 | 17% | +0.12 / -0.03 / -0.01 | 0.23 |
+| run97 20 | 7,965 | 11% | +0.13 / -0.03 / -0.03 | 0.17 |
+
+The reward does not tell PPO that passing is bad: from checkpoint 1 on, a pass gets about +0.12 std more advantage than not kicking (se ~0.03). The kick gate in pass moments still fell from 0.52 to 0.17. A holds the ball longer, so there are more pass moments.
+
+Gradient attribution (`gradprobe.py`). For each slice of PPO's own batch, the kick gate's policy gradient (normalised advantage x grad log Bernoulli, on kick-opportunity rows, weighted like the 0.35/0.65 phase mix) is projected on J = mean kick logit in pass moments, both as plain SGD and divided by the checkpoint's Adam sqrt(v):
+
+| slice | ckpt 1: rows / adv kick vs no kick / effect on J (Adam) | ckpt 10: same |
+|---|---|---|
+| phase 2, pass moments | 3,540 / +0.09 vs +0.10 / -172 | 6,155 / +0.14 vs +0.03 / +462 |
+| phase 2, A on ball with B, no pass wanted | 62,327 / -0.06 vs +0.03 / **-1,256** | 65,874 / -0.03 vs +0.02 / -214 |
+| phase 2, no mate | 15,289 / - / +14 | 15,997 / - / -13 |
+| phase 1 | 50,258 / - / +26 | 54,487 / - / +61 |
+| entropy (all slices) | ~ +90 | ~ +80 |
+
+- At checkpoint 1, the push down comes mostly from A's other on-ball moments with B present. A kick there is bad (-0.06), and the gate does not separate those moments from pass moments, so lowering it there lowers it in pass moments too, about 7x the pass rows' own (here neutral) push. Phase 1 and the games without B barely matter.
+- At checkpoint 10, the gate's own gradient pushes up in pass moments, yet the gate kept falling to checkpoint 20. That part is unexplained. Candidates (untested): the trunk moved by other heads or the value loss, or Adam momentum. These are one-step linear estimates on one batch.
+- Implication: the refit left the gate at ~0.5 in pass moments and barely separated it from the nearby moments where kicking is wrong (part 10's plateau). From there PPO's generalisation from the other on-ball moments pulls it down. The next refit has to separate the two sets of moments; the plateau's cause (ball-state features or label timing, part 10) is the lead.
