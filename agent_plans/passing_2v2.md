@@ -134,12 +134,51 @@ matches per row:
 2. The network's kick gate was never taught off the ball. A kick decided while running arms a first-time kick, so B touched 95% of those
 passes first but knocked a third straight on.
 
-(Not tested: the one-tick label without the armed kick, i.e. how much of the 92% the held label is worth on its own. 90 matches = about
-+-10 points per row.)
+Later tested: the one-tick label without the armed kick gets 86% (goals after 46%), so the held label adds ~6 points, inside the +-10
+points of 90 matches. Correction: the fix is mostly the kick gate, the held label is a small extra.
 
 **run92**: held labels (`curriculum.phase2.expert_hold_labels`), the kick gate taught off on the run rows, taught rows weigh less against the
-plain teacher rows, counterfactual weight 0.5, lr falls to a tenth within each cycle (drift). Result: to be added.
+plain teacher rows, counterfactual weight 0.5, lr falls to a tenth within each cycle (drift). Result: cycle 1 taught the gate off
+(P(armed kick) off the ball 0.47 -> 0.04) but drift was 0.74 real / 1.50 counterfactual and hard matches were teacher/net B first 29%,
+net/net 8% goals. The fit rows' KL equals the held-out KL, so this is not over-fitting: the taught rows pull the whole policy. Stopped.
+
+# Part 7: capping the taught rows (`fit_sweep.py`, one stored batch, from run87, 10 epochs)
+The batch run92 cycle 1 collected (820,578 rows, 3,436 pass rows, 133,924 run rows) refit with variants. `taught_row_kl_cap` c weighs a
+taught row by 1/(1+KL/c): a row that disagrees by far less than c gets its full weight, a hopeless one stops dominating.
+
+| variant | drift real / cf | B direction, pass on its way | A P(kick) when a pass is wanted |
+|---|---|---|---|
+| no cap (run92's setting) | 0.95 / 1.67 | 13 deg | 0.16 |
+| cap 5 | 0.23 / 0.32 | 11 deg | 0.075 |
+| cap 2 | 0.18 / 0.24 | 14 deg | 0.031 |
+| cap 5, own rows x3 | 0.13 / 0.16 | 10.4 deg | 0.07 |
+| cap 5, lr 2e-4 | 0.24 / 0.38 | 8.1 deg | 0.087 |
+
+Hard matches (150): cap5_lr2 teacher/net B first 67%, goals after 35%; but net/net only 17% goals (run87 41-44%).
+Split, "viewer" scenario, 200 each: new attackers vs run87 defence 12% goals; run87 attackers vs new defence 38%; run87 vs run87 38%.
+So the defence is unchanged and the drift numbers inside the gates hid a broken attack: A's first kick "elsewhere" 148 of 200 with 9 goals
+(run87: 118 with 46).
 
 ## PPO after the refit (user, 2026-12-14): ~70% of matches fully neural 2v2
 Phase 2 plays ~82% of the matches at phase mix 0.35 / 0.65 (run87: 7292 of 8895 episodes); `second_attacker_prob` 0.85 gives 70% 2v2, and
 `controllers_2v2` must make attacker, defender and goalkeeper all neural. Also set `pass_teacher` to null.
+
+# Part 8: A, not B, broke; the run rows covered A's own dribble (`solo_mix2.py`, `akicks.py`)
+Role swaps, "viewer" scenario, run87 defence, 200 matches each:
+
+| attackers | goals |
+|---|---|
+| run87 A + run87 B | 38% |
+| run87 A + new B (cap5_lr2) | 36% |
+| new A + run87 B | 14% |
+| new A + new B | 12% |
+| 1v2, new A / run87 A | 54% / 64% |
+
+Every kick by A (200 matches): run87's A gets back 65 dribble touches and loses 27; the new A gets back 6 and loses 55, and shoots 42
+times against 132. Cause: `role_bc_rows` (off_ball_with_teammate_only) takes "ball loose, last touched by my team" as "a pass on its way",
+which also covers the carrier right after his own dribble touch. Those rows got the rules AI's off-ball run (57% stand, kick never) at
+weight 4. In the stored batch 41,673 of the 83,494 loose-ball run rows have the labelled player nearer the ball than his mate.
+Fix: `curriculum.<phase>.expert_skip_own_loose_ball` makes `RulesExpert` return no label while the ball is loose from the labelled
+player's own touch (those rows go back to the network teacher). The observation cannot tell whose touch it was; the expert can.
+Offline check on the stored batch (cap 5, lr 2e-4, the near-ball loose run rows dropped as a stand-in): goals 12% -> 23.5%, touches got
+back 6 -> 34, drift 0.16 / 0.24.

@@ -171,6 +171,13 @@ class RulesExpert:
         # for this many ticks (ai/bc/held_label.py), not the order's one-tick
         # output. 0 = off.
         self.hold_ticks = 0
+        # True: no label (invalid) while the ball is loose from THIS player's own
+        # touch -- a dribble touch or his own kick on its way. The 2v2 run rows
+        # are meant for a team-mate's pass on its way; the observation cannot
+        # tell whose touch it was, the expert can. Without it the carrier was
+        # taught the off-ball run (mostly: stand, never kick) right after each
+        # of his own dribble touches (agent_plans/passing_2v2.md part 8).
+        self.skip_own_loose_ball = False
 
     def label(self, player: "Player", match: "Match") -> "BCLabel":
         from footballcoach.ai.bc.order_labels import order_label
@@ -188,8 +195,10 @@ class RulesExpert:
             # counterfactual and removed again by the restore; let it register
             # afresh every time instead of believing it still is.
             order._callback_registered = False
+        own_loose = (self.skip_own_loose_ball and match.ball.possessed_by is None
+                     and match.ball.last_touched_by_player_id == player.player_id)
         held = None
-        if self.hold_ticks > 0 and match.ball.possessed_by != player.player_id:
+        if self.hold_ticks > 0 and match.ball.possessed_by != player.player_id and not own_loose:
             from footballcoach.ai.bc.held_label import held_movement
             held = held_movement(player, match, order, self.hold_ticks)
         label, cf = order_label(player, match, order)
@@ -198,7 +207,7 @@ class RulesExpert:
             label.exec_move, label.sprint = held[0], held[1]
             label.move_direction = np.array(held[2:], dtype=np.float32)
         self.shadow = None if cf["completed"] else (cf["order_after"] or order)
-        return label
+        return BCLabel.invalid() if own_loose else label
 
     def _decide(self, player, match):
         """The rules AI's decision from the shadow order on the real current
@@ -236,6 +245,12 @@ def pass_teacher_config(phase_config_key: str) -> Optional[dict]:
     if unknown or "model" not in cfg:
         raise ValueError(f"{phase_config_key}.pass_teacher: needs 'model'; unknown key(s) {sorted(unknown)}")
     return cfg
+
+
+def expert_skip_own_loose_ball(phase_config_key: str) -> bool:
+    """curriculum.<phase>.expert_skip_own_loose_ball (default false), see RulesExpert.skip_own_loose_ball."""
+    from footballcoach.ai.config import load_ai_config
+    return bool(((load_ai_config().get("curriculum") or {}).get(phase_config_key) or {}).get("expert_skip_own_loose_ball"))
 
 
 def expert_hold_labels(phase_config_key: str) -> bool:

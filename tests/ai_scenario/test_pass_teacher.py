@@ -257,3 +257,20 @@ def test_the_kl_cap_tames_only_taught_rows():
         dp._student_forward, bc.direction_magnitude_reg, bc.bounded_head_edge_penalty = orig, mag, edge
     assert grads[10.0][0].item() == pytest.approx(grads[None][0].item() / 11.0)      # kl 100, cap 10
     assert torch.allclose(grads[10.0][1:], grads[None][1:])
+
+
+def test_no_rules_label_while_the_ball_is_loose_from_my_own_touch():
+    """skip_own_loose_ball: invalid while the ball is loose from the labelled player's own touch, the usual label
+    from a team-mate's touch or with the flag off."""
+    from footballcoach.ai.bc.role_experts import RulesExpert
+    from footballcoach.mathutils.vector3 import Vector3
+    m = _match()
+    b = m.player_by_id("attacker_2")
+    m.ball.possessed_by = None
+    m.ball.velocity = Vector3(3.0, 0.0, 0.0)
+    m.ball.position = b.position + Vector3(1.0, 0.0, 0.0)
+    for skip, toucher, valid in ((True, "attacker_2", False), (True, "attacker", True), (False, "attacker_2", True)):
+        ex = RulesExpert(b.ai, b.current_order, b)
+        ex.skip_own_loose_ball = skip
+        m.ball.last_touched_by_player_id = toucher
+        assert bool(ex.label(b, m).valid) == valid, (skip, toucher)
