@@ -592,10 +592,11 @@ def attach_pass_targets(trainer, data: dict, batch: dict, coeff: float, on_ball_
     "kick roughly towards the mate, everywhere", agent_plans/passing_2v2.md).
 
     ``on_ball_weight``: KL weight of the ball carrier's OTHER real rows in
-    trials with a teammate, i.e. when NOT to pass."""
+    trials with a teammate, i.e. when NOT to pass.
+    ``coeff`` 0: the pass rows are left out of the fit (kl_w 0), the other
+    on-ball rows still get ``on_ball_weight`` (B taught to receive, A kept at
+    his teacher: agent_plans/passing_2v2.md part 9)."""
     from footballcoach.ai.ppo.bc import _I_KICK_DIR_X, _I_KICK_DIR_Y, _I_KICK_DIR_Z, _I_KICK_POWER
-    if coeff <= 0.0:
-        return
     n = int((~data["is_cf"]).sum())
     obs = {k: v[:n] for k, v in data["obs"].items()}
     mask = pass_teacher_rows(obs, batch)
@@ -605,6 +606,9 @@ def attach_pass_targets(trainer, data: dict, batch: dict, coeff: float, on_ball_
                 & (of[:, :, _player_field("is_goalkeeper")] < 0.5)).any(dim=1)
         own = mate & (obs["self_feat"][:, _player_field("has_possession")] > 0.5) & ~mask
         data["kl_w"][:n][own] *= float(on_ball_weight)
+    if coeff <= 0.0:
+        data["kl_w"][:n][mask] = 0.0
+        return
     idx = torch.nonzero(mask).squeeze(-1)
     data["bc_pass"][idx] = 1.0
     data["bc_w"][idx] = 0.0
@@ -878,9 +882,11 @@ def distill_pretrain(trainer, phase_id: int, cfg: Optional[dict] = None, checkpo
         else:
             role_bc[r] = (float(c), False)
     smoothing = float(cfg.get("bc_label_smoothing", 0.0))
-    # pass_teacher_weight (0 = off): KL weight of the pass teacher's kicks
+    # pass_teacher_weight (null = off): KL weight of the pass teacher's kicks
     # (needs curriculum.<phase>.pass_teacher), pass_on_ball_weight that of the
     # ball carrier's other rows with a teammate present (attach_pass_targets).
+    # An explicit 0 leaves the pass rows out but keeps pass_on_ball_weight.
+    pass_on = cfg.get("pass_teacher_weight") is not None
     pass_coeff = float(cfg.get("pass_teacher_weight") or 0.0)
     pass_on_ball_weight = float(cfg.get("pass_on_ball_weight", 1.0))
     # role_bc_kl_weight (0 = off): teach the role-BC rows through the KL with
@@ -955,7 +961,7 @@ def distill_pretrain(trainer, phase_id: int, cfg: Optional[dict] = None, checkpo
                 if role_bc and cfg["counterfactual"]:
                     bc_rows, _ = role_bc_rows(o, b, role_bc)
                     cf_rows = (~bc_rows) if cf_rows is None else (cf_rows & ~bc_rows)
-                if pass_coeff > 0.0 and cfg["counterfactual"]:
+                if pass_on and cfg["counterfactual"]:
                     p_rows = pass_teacher_rows(o, b)
                     cf_rows = (~p_rows) if cf_rows is None else (cf_rows & ~p_rows)
                 d = build_copies(o, r, phases, bool(cfg["counterfactual"]), float(cfg["counterfactual_weight"]),
@@ -966,7 +972,8 @@ def distill_pretrain(trainer, phase_id: int, cfg: Optional[dict] = None, checkpo
                                               teachers, cfg["counterfactual_kick_only_phases"], bs),
                     float(cfg["label_smoothing"]))
                 attach_run_targets(d, run_weight, flight_weight)
-                attach_pass_targets(trainer, d, b, pass_coeff, pass_on_ball_weight)
+                if pass_on:
+                    attach_pass_targets(trainer, d, b, pass_coeff, pass_on_ball_weight)
                 d["actions"] = soft_actions(d["anchor"], len(d["returns"]))
                 phys = trainer._precompute_physics_full({f"obs/{k}": v for k, v in d["obs"].items()}, bs)
                 d["obs"].update({k[len("obs/"):]: v for k, v in phys.items()})

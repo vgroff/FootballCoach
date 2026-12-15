@@ -102,9 +102,10 @@ def test_pass_rows_get_the_pass_kick_as_their_kl_target():
                 "bc_pass": torch.zeros(2 * n), "bc_w": torch.zeros(2 * n), "kl_w": torch.ones(2 * n),
                 "anchor": {"kick_logit": torch.zeros(2 * n, 1), "kick_power": torch.zeros(2 * n, 1) + 9,
                            "kick_direction": torch.zeros(2 * n, 3), "move_logit": torch.ones(2 * n, 1)}}
+    d = data()      # weight 0: the pass rows leave the fit, the carrier's other rows keep the on-ball weight
+    attach_pass_targets(trainer, d, {"bc_labels": labels}, 0.0, 4.0)
+    assert float(d["bc_pass"].sum()) == 0.0 and d["kl_w"].tolist() == [0.0, 4.0, 1.0, 1.0] + [1.0] * 4
     d = data()
-    attach_pass_targets(trainer, d, {"bc_labels": labels}, 0.0)
-    assert float(d["bc_pass"].sum()) == 0.0 and d["kl_w"].tolist() == [1.0] * 8
     attach_pass_targets(trainer, d, {"bc_labels": labels}, 5.0, 4.0)
     assert d["bc_pass"].tolist() == [1.0] + [0.0] * 7          # row 2 is off the ball
     assert d["kl_w"].tolist() == [5.0, 4.0, 1.0, 1.0] + [1.0] * 4

@@ -197,3 +197,7 @@ With the row cap a pass row's ~100-nat aim miss shrank the whole row, so A learn
 kicks bent towards B. The per-head cap teaches the gate (0.20), but from one batch his aim is not good enough (19% within 4-5 deg) and
 the extra passes are lost. run93: per-head cap, pass weight 1, own-touch fix, several cycles (pass rows pile up); each cycle checked in
 whole matches, and pass weight 0 if goals stay under ~30% (B learns to receive, PPO learns A's passes).
+
+**run93** (pass weight 1): cycle 1 drift 0.19 real / 0.21 cf, B's run direction 2.4 deg (mate on ball) / 6.6 deg (pass on its way); 200
+matches against run87's defence: 25% goals, as the stored-batch test predicted. Stopped. **run94**: the same with pass weight 0 (pass rows
+out of the fit, A's other on-ball rows still at weight 4). A's passes are left to PPO, with a B who now runs and receives.
