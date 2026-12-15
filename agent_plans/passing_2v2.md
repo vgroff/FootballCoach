@@ -278,3 +278,13 @@ Refit stopped in cycle 6.
 ## PPO run97 (user's go-ahead 2026-12-15, "monitor it closely; if it forgets passing, redo the refit better")
 From `phase2_run96/cycle5.pt`, as run95 (phase mix 0.35/0.65, 300M steps, ~70% fully neural 2v2, pass teacher and expert labels off),
 2v2 tiers kept hard-skewed. Watched every few checkpoints with `cross_flat.py` net/net at hard AND training tiers (passes, B first, goals).
+
+run97 pass watch (`passwatch.sh`, all network, 100 matches per tier; "passes" = A's first kick in a pass moment):
+| ckpt | hard: goals / passes / B first | training: goals / passes / B first |
+|---|---|---|
+| start (run96 c5, 150) | 44% / 84 / 73% | 69% / 22 / 55% |
+| run87 (150) | 37% / ~1 / - | 73% / 4 / 0% |
+| 1 | 36% / 59 / 68% | 67% / 17 / 47% |
+| 5 | 38% / 53 / 64% | 67% / 16 / 62% |
+| 10 | 39% / 53 / 64% | 66% / 8 / 62% |
+| 15 | 52% / 47 / 62% | 73% / 9 / 56% |
