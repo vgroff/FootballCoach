@@ -947,6 +947,7 @@ def build_1v2_scenario(
     attacking_keeper_prob: float = 0.0,
     second_defender_prob: float = 0.0,
     second_defender_passive: bool = False,
+    second_defender_only_with_second_attacker: bool = True,
     second_defender_box_depth_m: float = 16.5,
     second_defender_box_half_width_m: float = 20.16,
 ) -> Match:
@@ -964,6 +965,9 @@ def build_1v2_scenario(
     defender's (Phase1RulesAI). ``second_defender_passive``: he stands still
     instead (StopWhenIdleAI, zero start velocity) -- a body in the box that
     never chases or tackles but still picks up a ball that reaches him.
+    ``second_defender_only_with_second_attacker`` (default True): he is only
+    ever there when attacker_2 is (no lone attacker against two defenders and
+    a keeper); his presence draw is still made, so the stream is the same.
 
     ``attacking_keeper_prob`` (agent_plans/phase3_3v3_plan.md step 1): chance
     the trial also has the ATTACKING side's goalkeeper ``keeper_att``
@@ -1126,8 +1130,8 @@ def build_1v2_scenario(
     defender_2: Player | None = None
     if second_defender_prob > 0.0:
         d2_rng = random.Random(f"{seed}-1v2-defender_2") if seed is not None else random.Random()
-        if d2_rng.random() < second_defender_prob:
-            others = [attacker, defender] + ([gk] if with_keeper else []) + support
+        if d2_rng.random() < second_defender_prob and (has_second or not second_defender_only_with_second_attacker):
+            others =[attacker, defender] + ([gk] if with_keeper else []) + support
             for _r in range(50):
                 d2_start = Vector3(
                     d2_rng.uniform(pitch.half_length - second_defender_box_depth_m, pitch.half_length - 1.0),
@@ -1242,6 +1246,7 @@ def build_role_scenario(
     if defenders not in (1, 2):
         raise NotImplementedError(f"defenders={defenders}: only 1 or 2 so far")
     kwargs["second_defender_prob"] = 1.0 if defenders == 2 else 0.0
+    kwargs["second_defender_only_with_second_attacker"] = False     # asked for explicitly
     kwargs["second_attacker_prob"] = 1.0 if attackers == 2 else 0.0
     kwargs["attacking_keeper_prob"] = 1.0 if attacking_keeper else 0.0
     kwargs["no_keeper_prob"] = 0.0 if defending_keeper else 1.0

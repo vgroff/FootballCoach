@@ -144,7 +144,10 @@ PHASE_2_1V2 = CurriculumPhase(
     # (scenario_kwargs second_attacker_prob), same role as the first: same
     # task id, same reward table, same terminal outcome. Last, so the trainee
     # order of the three original roles is unchanged.
-    roles={"attacker": "attacker", "defender": "defender", "keeper": "goalkeeper", "attacker_2": "attacker"},
+    # defender_2 (agent_plans/phase3_3v3_plan.md step 2, scenario_kwargs
+    # second_defender_prob): a second "defender", likewise; after attacker_2.
+    roles={"attacker": "attacker", "defender": "defender", "keeper": "goalkeeper", "attacker_2": "attacker",
+           "defender_2": "defender"},
     config_key="phase2",
     outcome_kind="attack_defence",
     # The main specs always keep the keeper (comparable with runs before
@@ -196,7 +199,7 @@ PHASE_2_1V2 = CurriculumPhase(
          "scenario_kwargs": {"no_keeper_prob": 0.0, "second_attacker_prob": 1.0}},
     ],
     optional_roles=frozenset({"goalkeeper"}),
-    optional_players=frozenset({"attacker_2"}),
+    optional_players=frozenset({"attacker_2", "defender_2"}),
 )
 
 # The attacking side's own keeper (keeper_att, agent_plans/phase3_3v3_plan.md
@@ -205,6 +208,10 @@ PHASE_2_1V2 = CurriculumPhase(
 # always have him (all neural, regular / training 2v2 tiers).
 for _spec in PHASE_2_1V2.eval_specs:
     _spec["scenario_kwargs"] = {"attacking_keeper_prob": 0.0, **(_spec.get("scenario_kwargs") or {})}
+# The second defender (defender_2, step 2): likewise OFF in every spec so
+# far; the two specs below always have him (all neural).
+for _spec in PHASE_2_1V2.eval_specs:
+    _spec["scenario_kwargs"] = {"second_defender_prob": 0.0, **_spec["scenario_kwargs"]}
 PHASE_2_1V2.eval_specs += [
     {"name": "all_neural_own_keeper_2v2",
      "controllers": {"attacker": "neural", "defender": "neural", "goalkeeper": "neural"},
@@ -213,6 +220,14 @@ PHASE_2_1V2.eval_specs += [
     {"name": "all_neural_train_tiers_own_keeper_2v2",
      "controllers": {"attacker": "neural", "defender": "neural", "goalkeeper": "neural"},
      "scenario_kwargs": {"no_keeper_prob": 0.0, "second_attacker_prob": 1.0, "attacking_keeper_prob": 1.0}},
+    {"name": "all_neural_two_defenders_2v2",
+     "controllers": {"attacker": "neural", "defender": "neural", "goalkeeper": "neural"},
+     "scenario_kwargs": {"no_keeper_prob": 0.0, "second_attacker_prob": 1.0, "attribute_tiers_2v2": None,
+                         "attacking_keeper_prob": 0.0, "second_defender_prob": 1.0}},
+    {"name": "all_neural_train_tiers_two_defenders_2v2",
+     "controllers": {"attacker": "neural", "defender": "neural", "goalkeeper": "neural"},
+     "scenario_kwargs": {"no_keeper_prob": 0.0, "second_attacker_prob": 1.0, "attacking_keeper_prob": 0.0,
+                         "second_defender_prob": 1.0}},
 ]
 
 # Future phases (stubs for reference, not yet implemented):

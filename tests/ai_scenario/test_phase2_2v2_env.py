@@ -191,7 +191,7 @@ def test_a_missing_player_is_an_error_unless_optional():
     env.roles = {**env.roles, "ghost": "attacker"}
     with pytest.raises(ValueError, match="no player for roles"):
         env.reset(seed=0)
-    env.optional_players = frozenset({"attacker_2", "ghost"})
+    env.optional_players = env.optional_players | {"ghost"}
     env.reset(seed=0)
     assert "ghost" not in env.episode_roles
 
@@ -244,6 +244,32 @@ def test_both_neural_attackers_carry_the_attacker_reward(trainer):
             sec = s
     assert sec is not None and sec["player_id"] == "attacker_2"
     assert reward == sec["reward"] == TABLE["attacker"][info.trial_outcome]
+
+
+def test_a_neural_second_defender_carries_the_defender_reward(trainer):
+    """agent_plans/phase3_3v3_plan.md step 2: defender_2 is a second "defender"
+    (the role's pin covers him, he is paid from the defender's table)."""
+    env = _env(1.0)
+    env.scenario_kwargs = {**env.scenario_kwargs, "second_defender_prob": 1.0}
+    env.sample_action_fn = trainer._sample_action
+    env.controller_overrides = {"attacker": "rules", "defender": "neural", "goalkeeper": "rules"}
+    env.reset(seed=8)
+    assert env.episode_roles["defender_2"] == "defender"
+    assert env.trainee_player_id == "defender" and env.secondary_player_ids == ["defender_2"]
+    assert isinstance(env.match.player_by_id("defender_2").ai, NeuralPlayerAI)
+    done, sec = False, None
+    while not done:
+        _, reward, done, info = env.step()
+        for s in env.last_secondary_results:
+            sec = s
+    assert sec is not None and sec["player_id"] == "defender_2"
+    assert reward == sec["reward"] == TABLE["defender"][info.trial_outcome]
+
+
+def test_no_second_defender_without_the_second_attacker():
+    for seed in range(40):
+        m = build_1v2_scenario(seed=seed, second_attacker_prob=0.5, second_defender_prob=1.0)
+        assert (m.player_by_id_or_none("defender_2") is None) == (m.player_by_id_or_none("attacker_2") is None)
 
 
 # ----- outcomes with two attackers -------------------------------------------------
