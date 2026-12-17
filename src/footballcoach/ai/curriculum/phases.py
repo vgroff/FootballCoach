@@ -199,6 +199,22 @@ PHASE_2_1V2 = CurriculumPhase(
     optional_players=frozenset({"attacker_2"}),
 )
 
+# The attacking side's own keeper (keeper_att, agent_plans/phase3_3v3_plan.md
+# step 1; scenario_kwargs.attacking_keeper_prob): every spec above pins it
+# OFF so they stay comparable with every run before it existed, and two specs
+# always have him (all neural, regular / training 2v2 tiers).
+for _spec in PHASE_2_1V2.eval_specs:
+    _spec["scenario_kwargs"] = {"attacking_keeper_prob": 0.0, **(_spec.get("scenario_kwargs") or {})}
+PHASE_2_1V2.eval_specs += [
+    {"name": "all_neural_own_keeper_2v2",
+     "controllers": {"attacker": "neural", "defender": "neural", "goalkeeper": "neural"},
+     "scenario_kwargs": {"no_keeper_prob": 0.0, "second_attacker_prob": 1.0, "attribute_tiers_2v2": None,
+                         "attacking_keeper_prob": 1.0}},
+    {"name": "all_neural_train_tiers_own_keeper_2v2",
+     "controllers": {"attacker": "neural", "defender": "neural", "goalkeeper": "neural"},
+     "scenario_kwargs": {"no_keeper_prob": 0.0, "second_attacker_prob": 1.0, "attacking_keeper_prob": 1.0}},
+]
+
 # Future phases (stubs for reference, not yet implemented):
 PHASE_3_PASSING = CurriculumPhase(
     name="phase3_passing",
