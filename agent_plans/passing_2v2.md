@@ -358,3 +358,32 @@ The policy network has the capacity: trained on the gate alone, it reaches the d
 PPO moved the gate logit down almost uniformly (-1.6 on pass moments, -1.9 on the others). From a pass-moment level of ~0.5 that ends at 0.18, whatever the ranking. Soft labels are retracted as the main fix (`soft_temperature` stays, opt-in).
 
 **PPO run99:** from run96 c5, run97's settings, plus the pass teacher kept on during PPO (hard labels, play_prob 0, own-touch skip on) and `curriculum.phase2.bc.attacker.kick` 0.1. The attacker source then teaches the pass kick (gate + aim) in A's pass moments and "no kick" off the ball. A's other on-ball rows carry no label, so PPO alone decides there. Defender and keeper are untouched. Calibration (`bcprobe.py`, run96 c5, 300k phase-2 steps, projected on the mean pass-moment gate logit): PPO's gate policy gradient -8.8. BC at coefficient 1: pass rows +91, other attacker rows +147. At 0.1 that is ~2.7x PPO's push at the start, fading as the gate approaches its labels.
+
+## Part 13: run99 kept passing but lost goals; the kick BC was also teaching the 1v2 rows (2026-12-17)
+
+run99 pass watch (same `cross_flat.py` net/net, 100 matches per tier):
+| ckpt | hard: goals / passes / B first | training: goals / passes / B first |
+|---|---|---|
+| 1 | 33% / 57 / 72% | 46% / 18 / 61% |
+| 5 | 28% / 56 / 82% | 42% / 15 / 60% |
+
+Passing held (run97 had fallen to 53 / 16 by checkpoint 5), but goals were far below run97 (38% / 67% at checkpoint 5) and the start (run96 c5: 44% / 69%). Stopped at checkpoint 5.
+
+**The eval is not the cause.** Re-evaluated today with the same config, training tier: run96 c5 70%, run97 ckpt 1 65%, run99 ckpt 1 48%, with 16-18 passes each. So the drop is real and happened in run99's first checkpoint, at an unchanged pass count.
+
+**The 1v2 trials lost goals too.** The trainer's own evals after the first update: run99 `all_neural` (1v2) goal 54.8%, off target 7.0%, defender wins 16.5%. Same point in run97: 65.0% / 4.1% / 9.8%. 1v2 rows have no pass labels.
+
+**Correction to the run99 paragraph above:** "A's other on-ball rows carry no label" holds only in 2v2. role_env gives PassModelExpert only to an attacker with a teammate. In 1v2 trials the attacker gets the plain RulesExpert, and those rows share the phase-2 attacker BC source. So the kick BC (gate, aim and power) also taught the rules AI's shots and dribbles there. Breakdown of the attacker source's valid rows (`kicklabels.py`, 300k phase-2 steps, run96 c5 rollout):
+
+| attacker rows labelled | n | net P(kick) run96 c5 | net P(kick) run99 c5 |
+|---|---|---|---|
+| kick now: pass label (2v2) | 2,475 | 0.55 | 0.74 |
+| kick now: rules-AI shot on the ball (1v2) | 4,511 (65% of kick-now) | 0.08 | 0.11 |
+| no kick, on the ball (1v2 dribbles) | 6,122 | 0.06 | 0.08 |
+| no kick, off the ball | 70,888 | 0.02 | 0.01 |
+
+The gate on the shot rows barely moved, so shot timing is probably not what cost goals. Aim and power on those rows are untested: off-target shots rose, which fits being pulled toward the rules AI's shot targets. Whichever head it was, the rules AI's 1v2 kick labels were never meant to be taught in run99.
+
+**Fix:** `pass_rows_only` (opt-in schedule key, `bc_sources.py`) zeroes a column's coefficient on every row of the source whose label is not a pass (pass_ <= 0). The test of the fix is run100's first evals: 1v2 `all_neural` goals should stay near run97's ~65% while passing holds.
+
+**PPO run100:** run99's config plus `"pass_rows_only": true` on `bc.attacker.kick` (0.1), from run96 c5, launched 2026-12-17 06:02 (pid 35356; pinned config checked). Pass watch: `passwatch100.sh`.
