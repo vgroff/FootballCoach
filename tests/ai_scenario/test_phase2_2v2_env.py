@@ -79,6 +79,20 @@ def test_the_attacking_keeper_never_changes_the_rest_of_the_seed():
     assert 75 <= present <= 125   # 100 expected; binomial sd ~7
 
 
+def test_role_env_plays_with_the_attacking_keeper_as_a_rules_extra():
+    env = _env(1.0)
+    env.scenario_kwargs = {**env.scenario_kwargs, "attacking_keeper_prob": 1.0}
+    outcomes = collections.Counter()
+    for seed in range(12):
+        info = _play(env, seed)
+        match = env._loop.match
+        ka = match.player_by_id_or_none("keeper_att")
+        assert ka is not None and "keeper_att" not in env.episode_roles     # no role: no reward, no labels
+        assert not isinstance(ka.ai, NeuralPlayerAI)
+        outcomes[info.trial_outcome] += 1
+    assert sum(outcomes.values()) == 12
+
+
 def test_default_builder_has_no_second_attacker():
     assert all(build_1v2_scenario(seed=s).player_by_id_or_none("attacker_2") is None for s in range(30))
 

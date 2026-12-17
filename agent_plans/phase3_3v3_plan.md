@@ -30,3 +30,25 @@ Two keepers plus two outfield players a side, played out for up to ~60 s. Either
 - **GAE lambda.** gamma 0.99 at 0.24 s/decision looks ~24 s ahead. lambda 0.96 (gamma*lambda 0.95) sums only ~5 s of real rewards before trusting the value net (R2 ~0.75, noise-limited). Measure before changing: the advantage of passes that lead to goals, on a stored rollout at lambda 0.96 / 0.98 / 0.995 (as scratchpad adv97.py).
 - **Timeout.** Check whether a timeout is treated as truncation (bootstrap from value) or as a true terminal before going to 60 s episodes.
 - **Cost.** Rollouts with 6 neural players and 60 s episodes are much slower per episode.
+
+## Step 1 results (2026-12-17)
+
+Builder: `attacking_keeper_prob` (build_1v2_scenario; `keeper_att`, Team.LEFT, rules StagedGoalkeeperAI in his own goal, own seeded stream; default 0) and the 2v2 viewer's "Own keeper" toggle. The role env leaves him out of `episode_roles`: no reward, no labels, always rules.
+
+**The network reacts to an own keeper** (scratchpad `ownkeeper.py`, run100 checkpoint 45, all network, the same 100 seeds per tier, keeper present vs absent):
+
+| tier | goals: absent / with own keeper | after A's first kick, B first: absent / with |
+|---|---|---|
+| training | 70% / 58% | 22 / 1 |
+| hard | 51% / 32% | 53 / 13 |
+
+Per decision, keeper visible vs hidden on the same state:
+- Hard tier on the ball: |dP(kick)| mean 0.18 (p99 0.98), kick direction 24°.
+- Value |dV| ~0.43-0.68.
+- Off the ball: move direction p99 ~100°.
+
+The noise floor (same state, slots reshuffled) is exactly 0: the network is permutation invariant, so all of this is the keeper. A passes far less and scores far less when his own keeper is on the pitch.
+
+**Teacher hook:** masking the keeper's slot (`distill_pretrain.hide_attacking_keeper`) gives heads identical to removing him from the match (maskeq.py on run100; also a test on a random network). The opt-in `distill_pretrain.teacher_hide_attacking_keeper` shows the teacher every row with the attacking keeper hidden, at both places the teacher runs (teacher_anchor, kick_only_counterfactuals).
+
+**Next:** refit with `attacking_keeper_prob` ~0.5 in phase-2 trials. Teacher and student both start from a run100 checkpoint, teacher_hide_attacking_keeper on; then the probe again, then PPO. The refit is a multi-process collection, so it cannot run next to run100.

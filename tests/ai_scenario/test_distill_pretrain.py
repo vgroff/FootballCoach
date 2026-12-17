@@ -327,3 +327,47 @@ def test_report_rows_seeded_sample_not_first_rows():
     assert int(a.max()) > int(rows[500])                          # reaches the later rows
     assert torch.equal(dp.report_rows(rows, 100), a)              # deterministic
     assert not torch.equal(dp.report_rows(rows, 100, seed=1), a)
+
+
+# ---- teacher_hide_attacking_keeper (agent_plans/phase3_3v3_plan.md step 1)
+
+def _encode(match, pid, hide_by_removal=False):
+    full = match.players
+    if hide_by_removal:
+        match.players = [p for p in full if p.player_id != "keeper_att"]
+    try:
+        return encode_observation(match=match, player_id=pid, time_remaining_s=10.0, attack_defence_smoothed=0.5,
+                                  rng=random.Random(3), phase=2).to_torch_dict()
+    finally:
+        match.players = full
+
+
+def _batch(dicts):
+    from footballcoach.ai.ppo.batched_rollout_worker import _stack_obs_dicts
+    return _stack_obs_dicts(dicts)
+
+
+def test_hiding_the_attacking_keeper_equals_removing_him(trainer):
+    from footballcoach.ui.scenarios import build_1v2_scenario
+    rows, removed = [], []
+    for seed in range(6):
+        m = build_1v2_scenario(seed=seed, second_attacker_prob=1.0, attacking_keeper_prob=1.0)
+        for pid in ("attacker", "attacker_2", "defender", "keeper"):
+            rows.append(_encode(m, pid)); removed.append(_encode(m, pid, hide_by_removal=True))
+    obs, ref = _batch(rows), _batch(removed)
+    hid = dp.hide_attacking_keeper(obs)
+    # exactly one slot hidden per row: the attackers' own keeper, the defenders' opponent keeper
+    assert (obs["exists_mask"].float().sum(1) - hid["exists_mask"].float().sum(1)).tolist() == [1.0] * len(rows)
+    with torch.no_grad():
+        dh, eh = dp._student_forward(trainer, {k: v for k, v in hid.items() if not k.endswith("physics_full")})
+        dr, er = dp._student_forward(trainer, {k: v for k, v in ref.items() if not k.endswith("physics_full")})
+    for a, b in ((eh.kick_logit, er.kick_logit), (eh.move_direction, er.move_direction),
+                 (eh.kick_direction, er.kick_direction), (eh.value, er.value), (dh.shoot_logit, dr.shoot_logit)):
+        assert torch.allclose(a, b, atol=1e-5)
+
+
+def test_hiding_is_a_no_op_without_an_attacking_keeper():
+    from footballcoach.ui.scenarios import build_1v2_scenario
+    m = build_1v2_scenario(seed=1, second_attacker_prob=1.0)
+    obs = _batch([_encode(m, pid) for pid in ("attacker", "defender", "keeper")])
+    assert dp.hide_attacking_keeper(obs) is obs

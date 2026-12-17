@@ -51,7 +51,40 @@ _SPREAD_KEYS = ("move_dir_log_kappa", "kick_dir_log_kappa", "kick_dir_z_log_std"
 DEFAULTS = {"counterfactual": True, "counterfactual_weight": 1.0, "kl_coef": 5.0, "value_coef": 1.0,
             "label_smoothing": 0.0, "epochs": 6, "lr": 1e-4, "lr_warmup_steps": 0, "batch_size": 8000,
             "rollout_steps": 540000, "num_rollouts": 4, "aggregate_cycles": 1,
-            "counterfactual_kick_only_phases": (), "holdout_episode_fraction": 0.0, "holdout_reference": None}
+            "counterfactual_kick_only_phases": (), "holdout_episode_fraction": 0.0, "holdout_reference": None,
+            "teacher_hide_attacking_keeper": False}
+
+
+def hide_attacking_keeper(obs: dict) -> dict:
+    """``obs`` as if the attacking side's goalkeeper were not on the pitch: his
+    other-player slot (a goalkeeper attacking +x -- Team.LEFT, the attacking
+    side of the role trials: ``keeper_att``, ui/scenarios.build_1v2_scenario)
+    is masked out and zeroed. Measured on phase2_run100 checkpoint45 (scratchpad
+    maskeq.py): every head identical to removing him from the match before
+    encoding. Rows without such a slot are unchanged.
+
+    For a refit teacher that never saw an own keeper
+    (``teacher_hide_attacking_keeper``, agent_plans/phase3_3v3_plan.md step 1):
+    the student, seeing him, is taught to play exactly as before."""
+    of = obs["other_feat"]
+    hit = ((of[..., _player_field("exists")] > 0.5) & (of[..., _player_field("is_goalkeeper")] > 0.5)
+           & (of[..., _player_field("attacking_direction")] > 0.0))
+    if not bool(hit.any()):
+        return obs
+    out = dict(obs)
+    out["other_feat"] = of.masked_fill(hit.unsqueeze(-1), 0.0)
+    out["exists_mask"] = obs["exists_mask"].masked_fill(hit, 0)
+    for k in ("other_physics_full",):
+        if out.get(k) is not None and out[k].dim() >= 2:
+            out[k] = out[k].masked_fill(hit.reshape(hit.shape + (1,) * (out[k].dim() - hit.dim())), 0.0)
+    return out
+
+
+def _teacher_obs(obs: dict, hide_keeper: bool) -> dict:
+    """What a teacher network is shown: ``obs`` without the physics_full
+    features, the attacking keeper hidden when ``hide_keeper``."""
+    out = {k: v for k, v in obs.items() if not k.endswith("physics_full")}
+    return hide_attacking_keeper(out) if hide_keeper else out
 
 
 def holdout_episode_mask(track_ids, dones, fraction: float, generator: torch.Generator) -> torch.Tensor:
@@ -74,7 +107,8 @@ def holdout_episode_mask(track_ids, dones, fraction: float, generator: torch.Gen
 KICK_KEYS = ("kick_logit", "kick_power", "kick_direction", "kick_spin")
 
 
-def kick_only_counterfactuals(trainer, data: dict, anchor: dict, teachers: dict, kick_only_phases, batch_size: int) -> dict:
+def kick_only_counterfactuals(trainer, data: dict, anchor: dict, teachers: dict, kick_only_phases, batch_size: int,
+                              hide_keeper: bool = False) -> dict:
     """For counterfactual rows whose target phase is in ``kick_only_phases``:
     keep the target teacher's KICK heads (``KICK_KEYS``) but take every other
     head from the row's REAL phase's teacher. E.g. 1v1 states labelled task id
@@ -92,7 +126,7 @@ def kick_only_counterfactuals(trainer, data: dict, anchor: dict, teachers: dict,
     pa, pb = sorted(teachers)
     real_phase = torch.where(data["target_phase"][idx] == pa, torch.full_like(idx, pb), torch.full_like(idx, pa))
     out = {k: v.clone() for k, v in anchor.items()}
-    teacher_obs = {k: v for k, v in data["obs"].items() if not k.endswith("physics_full")}
+    teacher_obs = _teacher_obs(data["obs"], hide_keeper)
     for pid in sorted(set(real_phase.tolist())):
         sub = idx[real_phase == pid]
         alt = trainer._ppg_snapshot_anchor({k: v[sub] for k, v in teacher_obs.items()}, batch_size, nets=teachers[pid])
@@ -221,10 +255,12 @@ def build_copies(obs: dict, returns: torch.Tensor, phases: tuple[int, int], coun
     }
 
 
-def teacher_anchor(trainer, obs: dict, target_phase: torch.Tensor, teachers: dict, batch_size: int) -> dict:
-    """Per-row anchor (the ``_ppg_snapshot_anchor`` layout) from each row's target teacher."""
+def teacher_anchor(trainer, obs: dict, target_phase: torch.Tensor, teachers: dict, batch_size: int,
+                   hide_keeper: bool = False) -> dict:
+    """Per-row anchor (the ``_ppg_snapshot_anchor`` layout) from each row's
+    target teacher (shown ``_teacher_obs``)."""
     anchor: dict[str, torch.Tensor] = {}
-    teacher_obs = {k: v for k, v in obs.items() if not k.endswith("physics_full")}
+    teacher_obs = _teacher_obs(obs, hide_keeper)
     for pid, nets in teachers.items():
         idx = torch.nonzero(target_phase == pid).squeeze(-1)
         if len(idx) == 0:
@@ -1013,6 +1049,8 @@ def distill_pretrain(trainer, phase_id: int, cfg: Optional[dict] = None, checkpo
             returns = batch["returns"].float()
             ret_std = float(returns.std().clamp(min=1.0))
 
+            hide_keeper = bool(cfg.get("teacher_hide_attacking_keeper"))
+
             def prepare(o: dict, r: torch.Tensor, b: dict) -> dict:
                 """Rows to fit / report on: copies, teacher anchors, soft actions, physics features."""
                 cf_rows = ~goalkeeper_rows(o) if cfg.get("counterfactual_skip_goalkeeper") else None
@@ -1026,8 +1064,10 @@ def distill_pretrain(trainer, phase_id: int, cfg: Optional[dict] = None, checkpo
                                  counterfactual_rows=cf_rows)
                 attach_role_bc(d, b, role_bc)
                 d["anchor"] = smooth_bernoulli_targets(
-                    kick_only_counterfactuals(trainer, d, teacher_anchor(trainer, d["obs"], d["target_phase"], teachers, bs),
-                                              teachers, cfg["counterfactual_kick_only_phases"], bs),
+                    kick_only_counterfactuals(trainer, d, teacher_anchor(trainer, d["obs"], d["target_phase"], teachers, bs,
+                                                                         hide_keeper=hide_keeper),
+                                              teachers, cfg["counterfactual_kick_only_phases"], bs,
+                                              hide_keeper=hide_keeper),
                     float(cfg["label_smoothing"]))
                 attach_run_targets(d, run_weight, flight_weight)
                 if pass_on:
