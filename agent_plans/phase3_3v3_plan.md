@@ -77,3 +77,53 @@ Per decision, keeper visible vs hidden:
 | keeper: \|dV\| | 0.44 | 0.03 |
 
 The refit worked: play is the same with or without the own keeper, and the same as run100 without him. Cycle 1 alone had done most of it; its 39% vs 45% hard-tier gap was seed noise (48% on the first 50 seeds).
+
+## Step 2: the second defender (2026-12-17)
+
+Code: `build_1v2_scenario(second_defender_prob, second_defender_passive, second_defender_only_with_second_attacker=True)`
+adds `defender_2` (Team.RIGHT) at a uniform spot in the defended box (16.5 m x +-20.16 m), own seeded stream,
+appended last (seed-invariant, tested). Phase 2: `defender_2` -> role "defender", optional player; trials with
+him get no pass-teacher labels (the pass model knows one defender: `len(outfield) != 1` -> no label). Evals
+`all_neural_two_defenders_2v2`, `all_neural_train_tiers_two_defenders_2v2`; every older spec pins him off.
+UI: 2v2 viewer "Second defender" picker; new "Phase 2: as trained" viewer (the run's pinned curriculum.phase2,
+every trained role on the checkpoint, trial-shape picker).
+
+Probe (run101 cycle6, all network, 200 paired seeds, goals / B first after A's first kick):
+
+| tier | off | passive (visible, standing) | ghost (body there, hidden from obs) | live (network) |
+|---|---|---|---|---|
+| training | 65% / 48 | 60% / 36 | 66% / 52 | 48% / 35 |
+| hard | 46% / 125 | 39% / 108 | 49% / 139 | 28% / 109 |
+
+The passive drop is entirely the networks reacting to SEEING him (ghost = baseline), so no hide-him refit:
+PPO. Live, he wins the ball in 15-25% of trials; passing survives.
+
+PPO run102 (from run101 cycle6, defender_2 in half the 2v2 trials) was stopped at checkpoint 4 for:
+
+## Gate saturation and the gate edge penalty (2026-12-17)
+
+Run101 cycle6's execution gates sit far past any useful probability: e.g. A/B on ball move/sprint logits
+median +13 (70-75% of rows past +-9.2), defender/keeper kick near a loose ball median -13, tails to -40..-50.
+Such a gate is never sampled the other way (P ~1e-9..1e-20), so PPO cannot explore it; the entropy bonus's
+gradient ~p(1-p) cannot pull it back. Clamping the gates at sampling time (gateprobe.py), same 200 seeds:
+
+| P bound (logit) | 2v2 hard | 2v2 training | 3v3 hard |
+|---|---|---|---|
+| none | 46% / 124 | 64% / 47 | 28% / 110 |
+| 1e-4 (9.21) | 46 / 124 | 65 / 47 | 28 / 109 |
+| 1e-3 (6.91) | 44 / 124 | 66 / 47 | 26 / 114 |
+| 3e-3 (5.81) | 44 / 123 | 64 / 48 | 28 / 111 |
+| 1e-2 (4.60) | 44 / 122 | 60 / 49 | 28 / 111 |
+| 3e-2 (3.48) | 32 / 119 | 48 / 53 | 20 / 110 |
+| 0.1 (2.20) | 19 / 110 | 20 / 67 | 8 / 111 |
+
+Elbow between 1e-2 and 3e-2; chosen P = 1e-3. Implemented (opt-in): `bc.gate_logit_edge_penalty`
+(soft, zero inside +-logit(1-p), every row, PPO + distill; `ppo.gate_logit_edge_penalty_coef` 1e-3,
+`gate_logit_edge_p` 1e-3; `[gates]` log line) and `distill_pretrain.gate_target_bound_p` (caps only the four
+gate targets; decision heads incl. pass untouched). Whether it makes learning faster / more interesting is
+untested: that is what run104 is for.
+
+Refit run103: run101 cycle6 into itself, gates capped at 1e-3, 4 cycles (KL to the capped targets before
+training: 0.011). Then PPO run104 from run103 cycle4 with the penalty on and a heavier 3v3 mix (user):
+phase mix 1:0.25 2:0.75; B 0.9, defender_2 0.9, defending keeper 0.9, own rules keeper 0.75 -> defender_2 in
+~61% of episodes, A+B vs two defenders + keeper ~55%, all six players ~41%.
