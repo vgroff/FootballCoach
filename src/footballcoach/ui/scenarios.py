@@ -944,8 +944,17 @@ def build_1v2_scenario(
     second_attacker_offside_depth_min_m: float = 0.3,
     second_attacker_offside_depth_max_m: float = 2.0,
     attribute_tiers_2v2: dict | None = None,
+    attacking_keeper_prob: float = 0.0,
 ) -> Match:
     """1v2: elite attacker vs. average defender + GK.
+
+    ``attacking_keeper_prob`` (agent_plans/phase3_3v3_plan.md step 1): chance
+    the trial also has the ATTACKING side's goalkeeper ``keeper_att``
+    (Team.LEFT, in his own goal at -x, rules keeper). Everything about him
+    (presence, position, attributes, stamina, velocity) comes from his OWN
+    seeded stream and he is appended last, so a seed builds exactly the same
+    trial as without him. His tiers: attribute_tiers["keeper_att"], else the
+    keeper's. 0.0 (default) = never.
 
     ``attribute_tiers_2v2``: tiers used INSTEAD of ``attribute_tiers`` in a
     trial that has the second attacker (same format, may name "attacker_2");
@@ -1080,6 +1089,23 @@ def build_1v2_scenario(
                 offside_depth_m=(second_attacker_offside_depth_min_m, second_attacker_offside_depth_max_m),
             ))
 
+    own_keeper: Player | None = None
+    if attacking_keeper_prob > 0.0:
+        ka_rng = random.Random(f"{seed}-1v2-keeper_att") if seed is not None else random.Random()
+        if ka_rng.random() < attacking_keeper_prob:
+            ka_start = Vector3(pitch.left_goal_centre.x, ka_rng.uniform(-gk_start_jitter_m, gk_start_jitter_m), 0)
+            ka_tiers = (attribute_tiers or {}).get("keeper_att") or (attribute_tiers or {}).get("keeper")
+            if ka_tiers:
+                from footballcoach.generation.attributes import generate_attributes
+                ka_attrs = generate_attributes(tier=ka_tiers[ka_rng.randrange(len(ka_tiers))],
+                                               rng=random.Random(ka_rng.random()))
+            else:
+                ka_attrs = PlayerAttributes.average(gk_skill)
+            own_keeper = Player.create("keeper_att", Team.LEFT, ka_attrs, position=ka_start, is_goalkeeper=True)
+            if stamina_range is not None:
+                own_keeper.stamina = ka_rng.uniform(float(stamina_range[0]), float(stamina_range[1]))
+            support.append(own_keeper)
+
     ball = Ball.at_rest(attacker_start)
     ball.set_initial_possession(attacker.player_id)
     move_frac = rng.uniform(move_fraction_min, move_fraction_max)
@@ -1129,6 +1155,8 @@ def build_1v2_scenario(
             _p.heading_rad = _dir
             _p.velocity = Vector3(math.cos(_dir) * _spd, math.sin(_dir) * _spd, 0.0)
         for _p in support:
+            if _p is own_keeper:
+                continue     # stays in his goal
             # Own stream: the three draws above are unchanged by his presence.
             _sv = random.Random(f"{seed}-1v2-{_p.player_id}-velocity") if seed is not None else random.Random()
             _dir = _sv.uniform(-math.pi, math.pi)
@@ -1137,7 +1165,11 @@ def build_1v2_scenario(
             _p.heading_rad = _dir
             _p.velocity = Vector3(math.cos(_dir) * _spd, math.sin(_dir) * _spd, 0.0)
 
-    _assign_1v2_rules_ais(match, attacker, support, defender, gk)
+    _assign_1v2_rules_ais(match, attacker, [p for p in support if p is not own_keeper], defender, gk)
+    if own_keeper is not None:
+        own_keeper.current_order = MoveOrder(target_position=pitch.left_goal_centre, sprint=False,
+                                             max_speed_on_arrival_mps=0.0)
+        own_keeper.ai = _IdleFallbackAI(StagedGoalkeeperAI())
     return match
 
 
@@ -1160,9 +1192,10 @@ def build_role_scenario(
     their own seeded streams, as attacker_2 is)."""
     if attackers not in (1, 2):
         raise NotImplementedError(f"attackers={attackers}: only 1 or 2 so far")
-    if defenders != 1 or attacking_keeper:
-        raise NotImplementedError("a second defender / an attacking keeper: the 3v3 step")
+    if defenders != 1:
+        raise NotImplementedError("a second defender: the 3v3 step")
     kwargs["second_attacker_prob"] = 1.0 if attackers == 2 else 0.0
+    kwargs["attacking_keeper_prob"] = 1.0 if attacking_keeper else 0.0
     kwargs["no_keeper_prob"] = 0.0 if defending_keeper else 1.0
     return build_1v2_scenario(rng_reduction, **kwargs)
 
@@ -1997,6 +2030,7 @@ def _make_phase2_2v2_viewer_scenario():
         ScenarioParam("b_width_min_m", "B start: width from defender min (m)", 0.0, 25.0, 0.5, 6.0),
         ScenarioParam("b_width_max_m", "B start: width from defender max (m)", 0.0, 30.0, 0.5, 14.0),
         *[ScenarioParam(n, lab, lo, hi, st, float(dv)) for n, lab, lo, hi, st, dv, _w in knobs],
+        ScenarioBoolParam("own_keeper", "Own keeper for A/B (rules, in their goal)", False),
         ScenarioBoolParam("random_trial", "Random trial (ignore the seed index)", False),
         ScenarioParam("seed_index", "Probe seed index (seed 60000+i)", 0.0, 399.0, 1.0, 0.0),
         ScenarioParam("decision_interval_ms", "Decision interval (ms)", 50.0, 2000.0, 50.0, decision_ms_default),
@@ -2049,6 +2083,7 @@ def _make_phase2_2v2_viewer_scenario():
         b_onside_prob: float = 1.0,
         b_width_min_m: float = 6.0,
         b_width_max_m: float = 14.0,
+        own_keeper: bool = False,
         random_trial: bool = False,
         seed_index: float = 0.0,
         decision_interval_ms: float = decision_ms_default,
@@ -2071,7 +2106,8 @@ def _make_phase2_2v2_viewer_scenario():
                   second_attacker_onside_depth_min_m=float(min(b_onside_depth_min_m, b_onside_depth_max_m)),
                   second_attacker_onside_depth_max_m=float(max(b_onside_depth_min_m, b_onside_depth_max_m)),
                   second_attacker_width_min_m=float(min(b_width_min_m, b_width_max_m)),
-                  second_attacker_width_max_m=float(max(b_width_min_m, b_width_max_m)))
+                  second_attacker_width_max_m=float(max(b_width_min_m, b_width_max_m)),
+                  attacking_keeper_prob=1.0 if own_keeper else 0.0)
         # "Random trial": the UI's own drawn seed (ScenarioLoop.draw_seeds), so
         # it is logged and reproducible; else the probes' seed 60000 + index.
         trial_seed = seed if random_trial else _P2V2_PROBE_SEED0 + int(seed_index)

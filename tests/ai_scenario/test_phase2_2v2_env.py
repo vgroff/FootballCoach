@@ -63,6 +63,22 @@ def test_the_second_attacker_never_changes_the_rest_of_the_seed():
     assert 75 <= present <= 125   # 100 expected; binomial sd ~7
 
 
+def test_the_attacking_keeper_never_changes_the_rest_of_the_seed():
+    present = 0
+    for seed in range(200):
+        base = build_1v2_scenario(seed=seed, second_attacker_prob=1.0, **VARIETY)
+        own = build_1v2_scenario(seed=seed, second_attacker_prob=1.0, attacking_keeper_prob=0.5, **VARIETY)
+        others = [p for p in own.players if p.player_id != "keeper_att"]
+        assert [_fingerprint(p) for p in others] == [_fingerprint(p) for p in base.players]
+        assert own.rng.getstate() == base.rng.getstate()
+        ka = own.player_by_id_or_none("keeper_att")
+        if ka is not None:
+            present += 1
+            assert own.players[-1] is ka and ka.team == Team.LEFT and ka.is_goalkeeper
+            assert ka.position.x == own.pitch.left_goal_centre.x and ka.velocity.length() == 0.0
+    assert 75 <= present <= 125   # 100 expected; binomial sd ~7
+
+
 def test_default_builder_has_no_second_attacker():
     assert all(build_1v2_scenario(seed=s).player_by_id_or_none("attacker_2") is None for s in range(30))
 
@@ -270,8 +286,8 @@ def test_build_role_scenario_counts():
     assert ids(build_role_scenario(seed=1, defending_keeper=False)) == {"attacker", "defender"}
     with pytest.raises(NotImplementedError):
         build_role_scenario(seed=1, defenders=2)
-    with pytest.raises(NotImplementedError):
-        build_role_scenario(seed=1, attacking_keeper=True)
+    assert ids(build_role_scenario(seed=1, attackers=2, attacking_keeper=True)) == {
+        "attacker", "attacker_2", "defender", "keeper", "keeper_att"}
 
 
 def test_attacker_2_own_attribute_tier_overrides_the_attackers():
