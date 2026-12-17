@@ -403,6 +403,8 @@ run100 pass watch (same `cross_flat.py` net/net, 100 matches per tier):
 | 45 | 49% / 55 / 78% | 71% / 21 / 67% |
 | 50 | 45% / 55 / 85% | 71% / 21 / 62% |
 
+Stopped run100 at checkpoint 53 (2026-12-17 15:55, user's go-ahead) to free the machine for the own-keeper refit run101 (agent_plans/phase3_3v3_plan.md step 1). Passing never faded: hard ~55-62 passes and training ~20-23 per 100 matches from checkpoint 5 to 50, goals at or above run97's.
+
 At checkpoint 20, where run97 was stopped for fading (42 / 6 passes), run100 still passes as at checkpoint 5 (60 / 21), with goals at or above run97's.
 
 The fix holds so far (checkpoint 10: run97 had 53 / 8 passes there, run100 62 / 21). The trainer's 1v2 `all_neural` eval after updates 1-5: 65.7 / 65.4 / 68.3 / 68.3 / 67.8% goals (run97 65.0 / 67.2; run99 54.8 / 51.1). At checkpoint 5 passing is above run97 at both tiers (hard 60 vs 53, training 21 vs 16), and hard-tier goals are the best yet (50% vs run97 38%). That is one checkpoint at 100 matches per tier; the real test is whether passes hold at checkpoints 10-20, where run97 faded.
