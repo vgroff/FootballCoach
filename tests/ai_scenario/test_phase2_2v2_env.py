@@ -18,7 +18,7 @@ from footballcoach.ai.eval import role_phase_eval as rpe
 from footballcoach.engine.offside import OffsideCall, offside_line_distance
 from footballcoach.entities.player import Team
 from footballcoach.mathutils import Vector3
-from footballcoach.rules_ai import NeuralPlayerAI
+from footballcoach.rules_ai import NeuralPlayerAI, StopWhenIdleAI
 from footballcoach.ui.scenarios import build_1v2_scenario
 
 PHASE2 = PHASES_BY_ID[2]
@@ -76,6 +76,32 @@ def test_the_attacking_keeper_never_changes_the_rest_of_the_seed():
             present += 1
             assert own.players[-1] is ka and ka.team == Team.LEFT and ka.is_goalkeeper
             assert ka.position.x == own.pitch.left_goal_centre.x and ka.velocity.length() == 0.0
+    assert 75 <= present <= 125   # 100 expected; binomial sd ~7
+
+
+def test_the_second_defender_never_changes_the_rest_of_the_seed():
+    """agent_plans/phase3_3v3_plan.md step 2: defender_2 comes from his own
+    stream, appended last, in the defended box, clear of everyone; passive =
+    standing still with no chase order."""
+    present = 0
+    for seed in range(200):
+        base = build_1v2_scenario(seed=seed, second_attacker_prob=1.0, attacking_keeper_prob=0.5, **VARIETY)
+        for passive in (False, True):
+            two = build_1v2_scenario(seed=seed, second_attacker_prob=1.0, attacking_keeper_prob=0.5,
+                                     second_defender_prob=0.5, second_defender_passive=passive, **VARIETY)
+            others = [p for p in two.players if p.player_id != "defender_2"]
+            assert [_fingerprint(p) for p in others] == [_fingerprint(p) for p in base.players]
+            assert two.rng.getstate() == base.rng.getstate()
+            d2 = two.player_by_id_or_none("defender_2")
+            if d2 is None:
+                continue
+            present += passive
+            half = two.pitch.half_length
+            assert two.players[-1] is d2 and d2.team == Team.RIGHT and not d2.is_goalkeeper
+            assert half - 16.5 <= d2.position.x <= half - 1.0 and abs(d2.position.y) <= 20.16
+            assert all(d2.position.xy().distance_to(p.position.xy()) > 1.1 for p in others)
+            assert (d2.velocity.length() == 0.0) if passive else True
+            assert isinstance(d2.ai, StopWhenIdleAI) == passive
     assert 75 <= present <= 125   # 100 expected; binomial sd ~7
 
 
@@ -298,8 +324,10 @@ def test_build_role_scenario_counts():
     assert ids(build_role_scenario(seed=1)) == {"attacker", "defender", "keeper"}
     assert ids(build_role_scenario(seed=1, attackers=2)) == {"attacker", "attacker_2", "defender", "keeper"}
     assert ids(build_role_scenario(seed=1, defending_keeper=False)) == {"attacker", "defender"}
+    assert ids(build_role_scenario(seed=1, attackers=2, defenders=2)) == {
+        "attacker", "attacker_2", "defender", "defender_2", "keeper"}
     with pytest.raises(NotImplementedError):
-        build_role_scenario(seed=1, defenders=2)
+        build_role_scenario(seed=1, defenders=3)
     assert ids(build_role_scenario(seed=1, attackers=2, attacking_keeper=True)) == {
         "attacker", "attacker_2", "defender", "keeper", "keeper_att"}
 

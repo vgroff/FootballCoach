@@ -945,8 +945,25 @@ def build_1v2_scenario(
     second_attacker_offside_depth_max_m: float = 2.0,
     attribute_tiers_2v2: dict | None = None,
     attacking_keeper_prob: float = 0.0,
+    second_defender_prob: float = 0.0,
+    second_defender_passive: bool = False,
+    second_defender_box_depth_m: float = 16.5,
+    second_defender_box_half_width_m: float = 20.16,
 ) -> Match:
     """1v2: elite attacker vs. average defender + GK.
+
+    ``second_defender_prob`` (agent_plans/phase3_3v3_plan.md step 2): chance
+    the trial also has a second outfield defender ``defender_2`` (Team.RIGHT),
+    standing at a uniform spot in the defended penalty box
+    (``second_defender_box_depth_m`` x +-``second_defender_box_half_width_m``,
+    clear of the others). As for keeper_att, everything about him comes from
+    his OWN seeded stream and he is appended last, so a seed builds exactly
+    the same trial without him (B is placed against the defender + keeper
+    line; a deeper defender_2 can only make B more onside). Tiers:
+    attribute_tiers["defender_2"], else the defender's. Rules AI: the
+    defender's (Phase1RulesAI). ``second_defender_passive``: he stands still
+    instead (StopWhenIdleAI, zero start velocity) -- a body in the box that
+    never chases or tackles but still picks up a ball that reaches him.
 
     ``attacking_keeper_prob`` (agent_plans/phase3_3v3_plan.md step 1): chance
     the trial also has the ATTACKING side's goalkeeper ``keeper_att``
@@ -1106,6 +1123,29 @@ def build_1v2_scenario(
                 own_keeper.stamina = ka_rng.uniform(float(stamina_range[0]), float(stamina_range[1]))
             support.append(own_keeper)
 
+    defender_2: Player | None = None
+    if second_defender_prob > 0.0:
+        d2_rng = random.Random(f"{seed}-1v2-defender_2") if seed is not None else random.Random()
+        if d2_rng.random() < second_defender_prob:
+            others = [attacker, defender] + ([gk] if with_keeper else []) + support
+            for _r in range(50):
+                d2_start = Vector3(
+                    d2_rng.uniform(pitch.half_length - second_defender_box_depth_m, pitch.half_length - 1.0),
+                    d2_rng.uniform(-second_defender_box_half_width_m, second_defender_box_half_width_m), 0)
+                if all(math.hypot(d2_start.x - p.position.x, d2_start.y - p.position.y) > min_gap for p in others):
+                    break
+            d2_tiers = (attribute_tiers or {}).get("defender_2") or (attribute_tiers or {}).get("defender")
+            if d2_tiers:
+                from footballcoach.generation.attributes import generate_attributes
+                d2_attrs = generate_attributes(tier=d2_tiers[d2_rng.randrange(len(d2_tiers))],
+                                               rng=random.Random(d2_rng.random()))
+            else:
+                d2_attrs = PlayerAttributes.average(defender_skill)
+            defender_2 = Player.create("defender_2", Team.RIGHT, d2_attrs, position=d2_start)
+            if stamina_range is not None:
+                defender_2.stamina = d2_rng.uniform(float(stamina_range[0]), float(stamina_range[1]))
+            support.append(defender_2)
+
     ball = Ball.at_rest(attacker_start)
     ball.set_initial_possession(attacker.player_id)
     move_frac = rng.uniform(move_fraction_min, move_fraction_max)
@@ -1155,8 +1195,8 @@ def build_1v2_scenario(
             _p.heading_rad = _dir
             _p.velocity = Vector3(math.cos(_dir) * _spd, math.sin(_dir) * _spd, 0.0)
         for _p in support:
-            if _p is own_keeper:
-                continue     # stays in his goal
+            if _p is own_keeper or (_p is defender_2 and second_defender_passive):
+                continue     # stays where he is
             # Own stream: the three draws above are unchanged by his presence.
             _sv = random.Random(f"{seed}-1v2-{_p.player_id}-velocity") if seed is not None else random.Random()
             _dir = _sv.uniform(-math.pi, math.pi)
@@ -1165,7 +1205,14 @@ def build_1v2_scenario(
             _p.heading_rad = _dir
             _p.velocity = Vector3(math.cos(_dir) * _spd, math.sin(_dir) * _spd, 0.0)
 
-    _assign_1v2_rules_ais(match, attacker, [p for p in support if p is not own_keeper], defender, gk)
+    _assign_1v2_rules_ais(match, attacker, [p for p in support if p is not own_keeper and p is not defender_2],
+                          defender, gk)
+    if defender_2 is not None:
+        if second_defender_passive:
+            defender_2.ai = StopWhenIdleAI()
+        else:
+            defender_2.current_order = GetPossessionOrder()
+            defender_2.ai = Phase1RulesAI()
     if own_keeper is not None:
         own_keeper.current_order = MoveOrder(target_position=pitch.left_goal_centre, sprint=False,
                                              max_speed_on_arrival_mps=0.0)
@@ -1192,8 +1239,9 @@ def build_role_scenario(
     their own seeded streams, as attacker_2 is)."""
     if attackers not in (1, 2):
         raise NotImplementedError(f"attackers={attackers}: only 1 or 2 so far")
-    if defenders != 1:
-        raise NotImplementedError("a second defender: the 3v3 step")
+    if defenders not in (1, 2):
+        raise NotImplementedError(f"defenders={defenders}: only 1 or 2 so far")
+    kwargs["second_defender_prob"] = 1.0 if defenders == 2 else 0.0
     kwargs["second_attacker_prob"] = 1.0 if attackers == 2 else 0.0
     kwargs["attacking_keeper_prob"] = 1.0 if attacking_keeper else 0.0
     kwargs["no_keeper_prob"] = 0.0 if defending_keeper else 1.0
@@ -2031,6 +2079,7 @@ def _make_phase2_2v2_viewer_scenario():
         ScenarioParam("b_width_max_m", "B start: width from defender max (m)", 0.0, 30.0, 0.5, 14.0),
         *[ScenarioParam(n, lab, lo, hi, st, float(dv)) for n, lab, lo, hi, st, dv, _w in knobs],
         ScenarioBoolParam("own_keeper", "Own keeper for A/B (rules, in their goal)", False),
+        ScenarioChoiceParam("defender_2", "Second defender (in the box)", ["off", "passive", "network", "rules"], "off"),
         ScenarioBoolParam("random_trial", "Random trial (ignore the seed index)", False),
         ScenarioParam("seed_index", "Probe seed index (seed 60000+i)", 0.0, 399.0, 1.0, 0.0),
         ScenarioParam("decision_interval_ms", "Decision interval (ms)", 50.0, 2000.0, 50.0, decision_ms_default),
@@ -2084,6 +2133,7 @@ def _make_phase2_2v2_viewer_scenario():
         b_width_min_m: float = 6.0,
         b_width_max_m: float = 14.0,
         own_keeper: bool = False,
+        defender_2: str = "off",
         random_trial: bool = False,
         seed_index: float = 0.0,
         decision_interval_ms: float = decision_ms_default,
@@ -2107,13 +2157,18 @@ def _make_phase2_2v2_viewer_scenario():
                   second_attacker_onside_depth_max_m=float(max(b_onside_depth_min_m, b_onside_depth_max_m)),
                   second_attacker_width_min_m=float(min(b_width_min_m, b_width_max_m)),
                   second_attacker_width_max_m=float(max(b_width_min_m, b_width_max_m)),
-                  attacking_keeper_prob=1.0 if own_keeper else 0.0)
+                  attacking_keeper_prob=1.0 if own_keeper else 0.0,
+                  second_defender_prob=0.0 if defender_2 == "off" else 1.0,
+                  second_defender_passive=defender_2 == "passive")
+        kw["attribute_tiers"]["defender_2"] = [tier_def]
         # "Random trial": the UI's own drawn seed (ScenarioLoop.draw_seeds), so
         # it is logged and reproducible; else the probes' seed 60000 + index.
         trial_seed = seed if random_trial else _P2V2_PROBE_SEED0 + int(seed_index)
         match = build_1v2_scenario(rng_reduction, sim_dt_s=sim_dt_s, seed=trial_seed, **kw)
         choice = {"attacker": attacker_a, "attacker_2": attacker_b,
                   "defender": defender_ctrl, "keeper": keeper_ctrl}
+        if defender_2 in ("network", "rules"):
+            choice["defender_2"] = defender_2
         trainer = None if all(c == "rules" for c in choice.values()) else _trainer_for(checkpoint)
         shown = []
         for pid, c in choice.items():
