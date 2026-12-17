@@ -387,3 +387,11 @@ The gate on the shot rows barely moved, so shot timing is probably not what cost
 **Fix:** `pass_rows_only` (opt-in schedule key, `bc_sources.py`) zeroes a column's coefficient on every row of the source whose label is not a pass (pass_ <= 0). The test of the fix is run100's first evals: 1v2 `all_neural` goals should stay near run97's ~65% while passing holds.
 
 **PPO run100:** run99's config plus `"pass_rows_only": true` on `bc.attacker.kick` (0.1), from run96 c5, launched 2026-12-17 06:02 (pid 35356; pinned config checked). Pass watch: `passwatch100.sh`.
+
+run100 pass watch (same `cross_flat.py` net/net, 100 matches per tier):
+| ckpt | hard: goals / passes / B first | training: goals / passes / B first |
+|---|---|---|
+| 1 | 37% / 53 / 66% | 66% / 13 / 62% |
+| 5 | 50% / 60 / 87% | 61% / 21 / 67% |
+
+The fix holds so far. The trainer's 1v2 `all_neural` eval after updates 1-5: 65.7 / 65.4 / 68.3 / 68.3 / 67.8% goals (run97 65.0 / 67.2; run99 54.8 / 51.1). At checkpoint 5 passing is above run97 at both tiers (hard 60 vs 53, training 21 vs 16), and hard-tier goals are the best yet (50% vs run97 38%). That is one checkpoint at 100 matches per tier; the real test is whether passes hold at checkpoints 10-20, where run97 faded.
