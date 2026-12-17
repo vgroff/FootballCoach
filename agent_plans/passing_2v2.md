@@ -401,6 +401,7 @@ run100 pass watch (same `cross_flat.py` net/net, 100 matches per tier):
 | 35 | 45% / 60 / 78% | 62% / 21 / 57% |
 | 40 | 46% / 59 / 78% | 59% / 22 / 50% |
 | 45 | 49% / 55 / 78% | 71% / 21 / 67% |
+| 50 | 45% / 55 / 85% | 71% / 21 / 62% |
 
 At checkpoint 20, where run97 was stopped for fading (42 / 6 passes), run100 still passes as at checkpoint 5 (60 / 21), with goals at or above run97's.
 
