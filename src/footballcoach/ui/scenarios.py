@@ -1998,6 +1998,112 @@ def _make_phase2_attacker_scenario():
 _phase2_attacker_build, _phase2_attacker_params = _make_phase2_attacker_scenario()
 
 
+_P2_AS_TRAINED_TRIALS = {
+    # label -> scenario_kwargs overrides on top of the run's own
+    "as training (random mix)": {},
+    "3v3: A+B vs 2 defenders + keeper": {"second_attacker_prob": 1.0, "second_defender_prob": 1.0,
+                                         "no_keeper_prob": 0.0},
+    "2v2: A+B vs defender + keeper": {"second_attacker_prob": 1.0, "second_defender_prob": 0.0,
+                                      "no_keeper_prob": 0.0},
+    "1v2: A vs defender + keeper": {"second_attacker_prob": 0.0, "no_keeper_prob": 0.0},
+}
+_P2_OWN_KEEPER = {"as training": None, "always": 1.0, "never": 0.0}
+
+
+def _make_phase2_as_trained_scenario():
+    """Build function + params for "Phase 2: as trained": the phase-2 trial
+    with EXACTLY the picked run's training settings -- curriculum.phase2
+    (scenario_kwargs: tiers, the second attacker / second defender / own
+    keeper / no-keeper chances, start geometry; max_episode_s) read from the
+    run directory's pinned ai_config.json (the live config if there is none)
+    -- and every trained role (attacker, attacker_2, defender, defender_2,
+    keeper) played by the picked checkpoint at the trained decision interval,
+    task id 2. The attacking side's own keeper keeper_att stays the rules
+    keeper, as in training. "Trial" can pin the trial type instead of the
+    training mix (e.g. always the 3v3 shape)."""
+    import json as _json
+    import logging
+    import os
+    log_ui = logging.getLogger("footballcoach.ui.scenarios")
+    decision_ms = _phase1_training_cfg()["decision_interval_s"] * 1000.0
+    checkpoints, _label, grouped, default = _phase2_checkpoint_picker()
+
+    def _run_phase2_cfg(path: str | None) -> tuple[dict, str]:
+        pinned = os.path.join(os.path.dirname(path), "ai_config.json") if path else ""
+        try:
+            if pinned and os.path.exists(pinned):
+                with open(pinned, encoding="utf-8") as fh:
+                    return _json.load(fh).get("curriculum", {}).get("phase2", {}), pinned
+            from footballcoach.ai.config import load_ai_config
+            return load_ai_config().get("curriculum", {}).get("phase2", {}), "live config"
+        except Exception as e:     # noqa: BLE001 -- the UI must not die on a bad file
+            log_ui.warning(f"Phase 2 as trained: could not read {pinned or 'the config'}: {e}")
+            return {}, "none"
+
+    live_cfg, _ = _run_phase2_cfg(None)
+    params = [
+        ScenarioGroupedChoiceParam("checkpoint", "Checkpoint (every role)", grouped, default),
+        ScenarioChoiceParam("trial", "Trial", list(_P2_AS_TRAINED_TRIALS), "as training (random mix)"),
+        ScenarioChoiceParam("own_keeper", "Own keeper for A/B (rules)", list(_P2_OWN_KEEPER), "as training"),
+        ScenarioParam("timeout_s", "Timeout (s, training: max_episode_s)", 1.0, 120.0, 1.0,
+                      float(live_cfg.get("max_episode_s", 15.0))),
+    ]
+    trainer_cache: dict[str, object] = {}
+
+    def build(
+        rng_reduction: float = 0.3,
+        *,
+        checkpoint: str = default,
+        trial: str = "as training (random mix)",
+        own_keeper: str = "as training",
+        sim_dt_s: float = 1.0 / 30.0,
+        seed: int | None = None,
+        **_ignored,
+    ) -> Match:
+        from footballcoach.ai.curriculum.envs import ui_task_phase
+        from footballcoach.ai.curriculum.phases import PHASES_BY_ID
+        path = next((c for c in checkpoints if _label(c) == checkpoint), None)
+        cfg, cfg_src = _run_phase2_cfg(path)
+        kw = {**dict(cfg.get("scenario_kwargs") or {}), **_P2_AS_TRAINED_TRIALS.get(trial, {})}
+        if _P2_OWN_KEEPER.get(own_keeper) is not None:
+            kw["attacking_keeper_prob"] = _P2_OWN_KEEPER[own_keeper]
+        match = build_1v2_scenario(rng_reduction, sim_dt_s=sim_dt_s, seed=seed, **kw)
+        if path is not None and path not in trainer_cache:
+            trainer, err = _load_trainer(path)
+            if err:
+                log_ui.warning(f"Phase 2 as trained: {err} -- using the rules AIs")
+            trainer_cache[path] = trainer
+        trainer = trainer_cache.get(path) if path is not None else None
+        shown = []
+        for pid in PHASES_BY_ID[2].roles:
+            player = match.player_by_id_or_none(pid)
+            if player is None:
+                continue
+            if trainer is None:
+                shown.append(f"{pid}=RULES (no checkpoint)")
+                continue
+            player.current_order = None      # as RoleScenarioEnv.reset
+            player.ai = NeuralPlayerAI(
+                trainer._sample_action,
+                decision_interval_ticks=_ui_decision_interval_ticks(decision_ms),
+                max_episode_s=float(cfg.get("max_episode_s", 15.0)),
+                task_phase=ui_task_phase("1v2"),
+            )
+            shown.append(f"{pid}=network")
+        match._ai_fully_wired = True
+        match.scenario_seed = seed
+        extra = [p.player_id for p in match.players if p.player_id == "keeper_att"]
+        log_ui.info(f"Phase 2 as trained: {checkpoint}  settings from {cfg_src}  trial={trial}  "
+                    f"{'  '.join(shown)}{'  keeper_att=rules' if extra else ''}")
+        return match
+
+    build.trainer_cache = trainer_cache
+    return build, params
+
+
+_phase2_as_trained_build, _phase2_as_trained_params = _make_phase2_as_trained_scenario()
+
+
 # Attribute-tier presets for the 2v2 probe viewer (agent_plans/phase2_2v2_plan.md
 # probes P4/P5). "training" = curriculum.phase2.scenario_kwargs as configured.
 _P2V2_TIER_PRESETS = {
@@ -2923,6 +3029,21 @@ SCENARIOS: list[ScenarioDefinition] = [
         build=_phase2_attacker_build,
         params=_phase2_attacker_params,
         box_possession_terminal=False,  # as 1v2: ends on goal / out / dispossession
+        win_outcome="goal",
+    ),
+    ScenarioDefinition(
+        key="phase2_as_trained",
+        label="Phase 2: as trained (2v2 / 3v3, all network)",
+        description=(
+            "The phase-2 trial exactly as the picked run trains it: its own pinned "
+            "curriculum.phase2 settings (tiers, second attacker / second defender / own keeper / "
+            "no-keeper chances, 15 s timeout) and every trained role played by the checkpoint at "
+            "the trained decision interval. 'Trial' pins a shape instead of the training mix "
+            "(3v3 = A+B vs two defenders + keeper). Restart the UI to list new checkpoints."
+        ),
+        build=_phase2_as_trained_build,
+        params=_phase2_as_trained_params,
+        box_possession_terminal=False,
         win_outcome="goal",
     ),
     ScenarioDefinition(
