@@ -18,7 +18,14 @@ out has coefficient 0 for that role. Each schedule anneals linearly from coeff_s
 the first anneal_fraction of training, exactly like the global bc.aux_coeff_*
 schedules; an optional hold_fraction (default 0) keeps it at coeff_start until
 then, the anneal running from hold_fraction to anneal_fraction instead
-(fractions of the run's total steps). Default: no "bc" entry = no labels, no BC.
+(fractions of the run's total steps). An optional "pass_rows_only": true
+(default false) applies that schedule only to rows whose label is a pass
+(pass_ > 0, the pass teacher's rows, ai/bc/role_experts.PassModelExpert); on
+every other row of the source that column's coefficient is 0. The phase-2
+attacker source also holds the 1v2 trials' rows, labelled by the plain rules
+AI (its shots and dribbles); a kick BC meant to keep passes alive pulled the
+network toward the rules AI's shot timing there too and cost goals
+(agent_plans/passing_2v2.md part 13). Default: no "bc" entry = no labels, no BC.
 
 Every training row carries a BC SOURCE id: 0 for every row the global
 schedules govern (phase 1, and any role without BC), i for the i-th
@@ -38,7 +45,7 @@ from typing import Optional
 GROUPS: tuple[str, ...] = ("other", "kick", "tackle", "kick_gate", "kick_power", "kick_aim")
 _KICK_PARTS = ("kick_gate", "kick_power", "kick_aim")
 _SCHEDULE_KEYS = {"coeff_start", "coeff_end", "anneal_fraction"}
-_OPTIONAL_SCHEDULE_KEYS = {"hold_fraction"}
+_OPTIONAL_SCHEDULE_KEYS = {"hold_fraction", "pass_rows_only"}
 
 
 def _phase_bc_config(phase) -> dict:
@@ -103,12 +110,17 @@ def _anneal(sched: dict, progress: float) -> float:
     return start + (end - start) * t
 
 
-def _column_coeff(groups: dict, column: str, progress: float) -> float:
+def _column_schedule(groups: dict, column: str) -> Optional[dict]:
     if column in groups:
-        return _anneal(groups[column], progress)
+        return groups[column]
     if column in _KICK_PARTS and "kick" in groups:
-        return _anneal(groups["kick"], progress)
-    return 0.0
+        return groups["kick"]
+    return None
+
+
+def _column_coeff(groups: dict, column: str, progress: float) -> float:
+    sched = _column_schedule(groups, column)
+    return 0.0 if sched is None else _anneal(sched, progress)
 
 
 def coeff_table(progress: float, global_coeffs: tuple[float, float, float]):
@@ -127,6 +139,36 @@ def coeff_table(progress: float, global_coeffs: tuple[float, float, float]):
         groups = _phase_bc_config(PHASES_BY_ID[phase_id])[role]
         rows.append([_column_coeff(groups, c, progress) for c in GROUP_ROW_COLUMNS])
     return torch.tensor(rows, dtype=torch.float32)
+
+
+def pass_rows_only_table():
+    """(n_sources + 1, len(GROUP_ROW_COLUMNS)) bool tensor, coeff_table's
+    layout: True where that column's schedule has "pass_rows_only" (row 0,
+    the global schedules, never)."""
+    import torch
+
+    from footballcoach.ai.curriculum.phases import PHASES_BY_ID
+    from footballcoach.ai.ppo.bc import GROUP_ROW_COLUMNS
+    rows = [[False] * len(GROUP_ROW_COLUMNS)]
+    for phase_id, role in sources():
+        groups = _phase_bc_config(PHASES_BY_ID[phase_id])[role]
+        rows.append([bool((_column_schedule(groups, c) or {}).get("pass_rows_only", False))
+                     for c in GROUP_ROW_COLUMNS])
+    return torch.tensor(rows, dtype=torch.bool)
+
+
+def row_coeffs(table, pass_only, src, labels):
+    """Each row's per-column BC coefficients: table[src], zeroed where its
+    source's column is pass_rows_only and the row's label is not a pass
+    (labels[:, bc._I_PASS] <= 0). pass_only None = no such column."""
+    import torch
+
+    from footballcoach.ai.ppo.bc import _I_PASS
+    coeffs = table[src]
+    if pass_only is None or not bool(pass_only.any()):
+        return coeffs
+    off = pass_only[src] & (labels[:, _I_PASS] <= 0.0).unsqueeze(1)
+    return torch.where(off, torch.zeros_like(coeffs), coeffs)
 
 
 def describe(source: int) -> Optional[str]:

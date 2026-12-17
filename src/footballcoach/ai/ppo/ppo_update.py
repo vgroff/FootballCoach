@@ -183,6 +183,9 @@ class _UpdateContext:
     # is configured, in which case the global coefficients above apply to
     # every row exactly as before.
     bc_coeff_table: Optional[torch.Tensor] = None
+    # Same layout, bool: columns whose schedule is "pass_rows_only" (applied
+    # by bc_sources.row_coeffs); None when bc_coeff_table is.
+    bc_pass_only: Optional[torch.Tensor] = None
     # Per-phase teacher distillation (ai/ppo/distill.py): [{phase_id, coeff,
     # means_only, nets}] for this update; None when not configured.
     distill_terms: Optional[list] = None
@@ -1004,9 +1007,10 @@ class PPOUpdateMixin(PPOUpdateDiagnosticsMixin):
             pg["lr"] = value_lr if pg.get("name") == "value" else lr
         has_bc = "bc_labels" in batch and (bc_coeff > 0.0 or bc_kick_coeff > 0.0 or bc_tackle_coeff > 0.0)
         from footballcoach.ai.ppo import bc_sources as _bcs
-        bc_coeff_table = None
+        bc_coeff_table = bc_pass_only = None
         if _bcs.sources() and "bc_sources" in batch:
             bc_coeff_table = _bcs.coeff_table(progress, (bc_coeff, bc_kick_coeff, bc_tackle_coeff))
+            bc_pass_only = _bcs.pass_rows_only_table()
             _used = torch.unique(batch["bc_sources"])
             has_bc = "bc_labels" in batch and bool((bc_coeff_table[_used] > 0.0).any())
         from footballcoach.ai.ppo import distill as _distill
@@ -1028,6 +1032,7 @@ class PPOUpdateMixin(PPOUpdateDiagnosticsMixin):
             warm_base_lrs=[pg["lr"] for pg in self.optimizer.param_groups],
             step_outcomes=batch.get("step_outcomes", []),
             bc_coeff_table=bc_coeff_table,
+            bc_pass_only=bc_pass_only,
             distill_terms=distill_terms,
         )
 
@@ -1200,6 +1205,7 @@ class PPOUpdateMixin(PPOUpdateDiagnosticsMixin):
         scaled by its own annealed coefficient (TrainingSchedules.bc / bc_kick /
         bc_tackle)."""
         from footballcoach.ai.ppo.bc import bc_loss_from_tensor
+        from footballcoach.ai.ppo.bc_sources import row_coeffs as _bcs_row_coeffs
         mb_bc = self._canonical_bc_labels(ctx.batch, mb_idx)
         per_row = ctx.bc_coeff_table is not None
         bc_loss_val, _bkdn, _bsplit = bc_loss_from_tensor(
@@ -1216,7 +1222,8 @@ class PPOUpdateMixin(PPOUpdateDiagnosticsMixin):
             # source's coefficients, averaged over the valid rows -- with every
             # row on source 0 this is the expression below (same means).
             src = ctx.batch["bc_sources"][mb_idx].to(self.device)
-            coeffs = ctx.bc_coeff_table.to(self.device)[src]
+            pass_only = None if ctx.bc_pass_only is None else ctx.bc_pass_only.to(self.device)
+            coeffs = _bcs_row_coeffs(ctx.bc_coeff_table.to(self.device), pass_only, src, mb_bc)
             valid = _bsplit["valid"]
             rows = _bsplit["rows"]
             weighted = ((coeffs * rows).sum(dim=1) * valid).sum() / valid.sum().clamp(min=1)

@@ -77,6 +77,34 @@ def test_a_held_schedule(bc_config):
     assert kick == pytest.approx([1.0, 1.0, 1.0, 0.6, 0.2, 0.2])
 
 
+def test_pass_rows_only_follows_the_schedule_that_sets_each_column(bc_config):
+    const = lambda c, **kw: {"coeff_start": c, "coeff_end": c, "anneal_fraction": 1.0, **kw}
+    bc_config({"attacker": {"kick": const(0.1, pass_rows_only=True), "kick_power": const(0.5),
+                            "other": const(0.2)}})
+    from footballcoach.ai.ppo.bc import GROUP_ROW_COLUMNS
+    table = bc_sources.pass_rows_only_table()
+    assert table[0].tolist() == [False] * len(GROUP_ROW_COLUMNS)          # the global schedules: never
+    assert dict(zip(GROUP_ROW_COLUMNS, table[1].tolist())) == {
+        "other": False, "kick_gate": True, "kick_power": False, "kick_aim": True, "tackle": False}
+    bc_config(KICK_ONLY)
+    assert not bool(bc_sources.pass_rows_only_table().any())
+
+
+def test_row_coeffs_zero_a_pass_rows_only_column_off_the_pass_rows():
+    from footballcoach.ai.ppo.bc import _I_PASS
+    table = torch.tensor([[0.3, 0.7, 0.7, 0.7, 0.2], [0.2, 0.1, 0.5, 0.1, 0.0]])
+    pass_only = torch.tensor([[False] * 5, [False, True, False, True, False]])
+    src = torch.tensor([1, 1, 1, 0])
+    labels = torch.zeros(4, BC_LABEL_DIM)
+    labels[:, _I_PASS] = torch.tensor([1.0, 0.0, 0.5, 0.0])    # a pass, none, a soft pass, a source-0 row
+    got = bc_sources.row_coeffs(table, pass_only, src, labels)
+    assert torch.allclose(got, torch.tensor([[0.2, 0.1, 0.5, 0.1, 0.0],
+                                                   [0.2, 0.0, 0.5, 0.0, 0.0],
+                                                   [0.2, 0.1, 0.5, 0.1, 0.0],
+                                                   [0.3, 0.7, 0.7, 0.7, 0.2]]))
+    assert torch.equal(bc_sources.row_coeffs(table, None, src, labels), table[src])
+
+
 @pytest.mark.parametrize("bad,match", [
     ({"striker": {"kick": KICK_ONLY["attacker"]["kick"]}}, "unknown role"),
     ({"attacker": {"heading": KICK_ONLY["attacker"]["kick"]}}, "unknown BC group"),
