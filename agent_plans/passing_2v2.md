@@ -342,3 +342,19 @@ The policy network has the capacity: trained on the gate alone, it reaches the d
 **Change (opt-in `pass_teacher.soft_temperature`, `role_experts.PassModelExpert`, `distill_pretrain.attach_pass_targets`):** every onside on-ball decision of A carries the pass model's best kick with p = sigmoid((score - margin) / T). Above the margin, as before (gate target min(p, 0.98), weight `pass_teacher_weight`). Below it, where p beats the network teacher's own kick chance, the gate target becomes p and the kick heads the pass (bc_pass 0.5, on-ball weight). Where the teacher kicks more (its shots), its label stays. Only kicks above the margin are played (play_prob).
 
 **Refit run98:** from run96 cycle 5, run96's settings plus soft_temperature 0.06, phase-2 expert flags on.
+
+## Part 12: the level, not the ranking; kick BC during PPO (2026-12-17)
+
+**Refit run98 (soft labels), cycle 1:** gate separation unchanged (AUC 0.857 vs run96 c5 0.869). Gate-only training with the refit's own target rule (run87's gate kept where it beats the soft p, 10.5% of A's onside rows) reaches only 0.89, against 0.945 with soft targets everywhere. Run98 died out of memory building cycle 2's batch, while my 18-worker probe rollout ran next to it (my mistake: one collection at a time). Not relaunched.
+
+**Separation was never the main problem.** Restricted to the 91% of A's onside decisions where run87 does not want to kick (P < 0.1, i.e. no shot):
+
+| checkpoint | AUC pass vs not | P(kick) pass / not |
+|---|---|---|
+| run96 c5 | 0.927 | 0.53 / 0.054 |
+| run98 c1 | 0.914 | 0.51 / 0.097 |
+| run97 ckpt 20 | 0.860 | 0.18 / 0.008 |
+
+PPO moved the gate logit down almost uniformly (-1.6 on pass moments, -1.9 on the others). From a pass-moment level of ~0.5 that ends at 0.18, whatever the ranking. Soft labels are retracted as the main fix (`soft_temperature` stays, opt-in).
+
+**PPO run99:** from run96 c5, run97's settings, plus the pass teacher kept on during PPO (hard labels, play_prob 0, own-touch skip on) and `curriculum.phase2.bc.attacker.kick` 0.1. The attacker source then teaches the pass kick (gate + aim) in A's pass moments and "no kick" off the ball. A's other on-ball rows carry no label, so PPO alone decides there. Defender and keeper are untouched. Calibration (`bcprobe.py`, run96 c5, 300k phase-2 steps, projected on the mean pass-moment gate logit): PPO's gate policy gradient -8.8. BC at coefficient 1: pass rows +91, other attacker rows +147. At 0.1 that is ~2.7x PPO's push at the start, fading as the gate approaches its labels.
