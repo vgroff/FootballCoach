@@ -97,9 +97,12 @@ class PassModel:
     def choose(self, players: dict, sign: int, beyond_line_m: float, time_s: float, half_length: float,
                half_width: float, rng: np.random.Generator, *, margin: float, pessimism: float = 1.0,
                min_receive_prob: float = 0.0, n_samples: int = 1500,
-               max_pitch_deg: Optional[float] = None) -> Optional[dict]:
+               max_pitch_deg: Optional[float] = None, always: bool = False) -> Optional[dict]:
         """The preferred kick {"yaw", "pitch", "power", "p_goal", "p_receive",
-        "p_own"} (world yaw), or None to leave the carrier to his own play.
+        "p_own", "score"} (world yaw; score = p_goal - p_own), or None to leave
+        the carrier to his own play. ``always``: return the best kick even when
+        it does not beat the carrier's own play by ``margin`` (soft labels,
+        PassModelExpert ``soft_temperature``).
         ``max_pitch_deg``: only kicks up to this elevation (None = flat ones and
         chips up to 40 deg): flat-only keeps ~95% of the value and the label no
         longer jumps between two kinds of pass (agent_plans/passing_2v2.md)."""
@@ -141,10 +144,10 @@ class PassModel:
         power = np.concatenate([power[top], np.clip(np.repeat(power[top], 10) * np.exp(rng.normal(0, .12, k)), .1, .9)])
         goal, receive = score(yaw, pitch, power)
         b = int(goal.argmax())
-        if goal[b] - p_own <= margin:
+        if goal[b] - p_own <= margin and not always:
             return None
         return {"yaw": float(yaw[b]), "pitch": float(pitch[b]), "power": float(power[b]), "p_goal": float(goal[b]),
-                "p_receive": float(receive[b]), "p_own": p_own}
+                "p_receive": float(receive[b]), "p_own": p_own, "score": float(goal[b] - p_own)}
 
 
 @lru_cache(maxsize=2)

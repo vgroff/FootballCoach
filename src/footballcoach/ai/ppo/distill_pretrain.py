@@ -595,8 +595,9 @@ def attach_pass_targets(trainer, data: dict, batch: dict, coeff: float, on_ball_
     trials with a teammate, i.e. when NOT to pass.
     ``coeff`` 0: the pass rows are left out of the fit (kl_w 0), the other
     on-ball rows still get ``on_ball_weight`` (B taught to receive, A kept at
-    his teacher: agent_plans/passing_2v2.md part 9)."""
-    from footballcoach.ai.ppo.bc import _I_KICK_DIR_X, _I_KICK_DIR_Y, _I_KICK_DIR_Z, _I_KICK_POWER
+    his teacher: agent_plans/passing_2v2.md part 9).
+    Soft labels (pass_teacher.soft_temperature): see below; bc_pass = SOFT_PASS_ROW
+    marks those rows (agent_plans/passing_2v2.md part 11)."""
     n = int((~data["is_cf"]).sum())
     obs = {k: v[:n] for k, v in data["obs"].items()}
     mask = pass_teacher_rows(obs, batch)
@@ -613,6 +614,31 @@ def attach_pass_targets(trainer, data: dict, batch: dict, coeff: float, on_ball_
     data["bc_pass"][idx] = 1.0
     data["bc_w"][idx] = 0.0
     data["kl_w"][idx] = float(coeff)
+    _set_pass_kick(trainer, data, idx)
+    # Soft labels (pass_teacher.soft_temperature): the carrier's onside rows below the
+    # margin carry the best kick with pass_ = its soft probability (< 0.5). Where that
+    # beats the network teacher's own kick chance (its shots stay its own), the gate
+    # target becomes it and the kick heads the pass; the row keeps its on-ball weight.
+    from footballcoach.ai.ppo.bc import _I_PASS, _I_VALID
+    labels = batch["bc_labels"]
+    p = labels[:, _I_PASS]
+    soft = ((labels[:, _I_VALID] > 0.5) & (p > 0.0) & ~mask
+            & (obs["self_feat"][:, _player_field("has_possession")] > 0.5))
+    if bool(soft.any()):
+        teacher_p = torch.sigmoid(data["anchor"]["kick_logit"][:n].reshape(-1).float())
+        sidx = torch.nonzero(soft & (p > teacher_p)).squeeze(-1)
+        data["bc_pass"][sidx] = SOFT_PASS_ROW
+        data["bc_w"][sidx] = 0.0
+        _set_pass_kick(trainer, data, sidx)
+
+
+SOFT_PASS_ROW = 0.5       # bc_pass marker of a soft-label row (taught, but not a pass row in reports)
+
+
+def _set_pass_kick(trainer, data: dict, idx: torch.Tensor) -> None:
+    """The anchor's kick heads on rows ``idx`` become the label's kick; the gate
+    target is the label's pass_ (1 for a hard label), at most PASS_KICK_PROB."""
+    from footballcoach.ai.ppo.bc import _I_KICK_DIR_X, _I_KICK_DIR_Y, _I_KICK_DIR_Z, _I_KICK_POWER, _I_PASS
     if len(idx) == 0:
         return
     lab = data["bc_labels"][idx]                      # canonical frame (attach_role_bc)
@@ -624,7 +650,8 @@ def attach_pass_targets(trainer, data: dict, batch: dict, coeff: float, on_ball_
     floor = float(trainer.kick_power_floor)
     frac = ((lab[:, _I_KICK_POWER] - floor) / (1.0 - floor)).clamp(0.01, 0.99)
     anchor["kick_power"][idx] = torch.logit(frac).reshape(-1, 1).to(anchor["kick_power"].dtype)
-    anchor["kick_logit"][idx] = math.log(PASS_KICK_PROB / (1.0 - PASS_KICK_PROB))
+    gate = lab[:, _I_PASS].float().clamp(0.01, PASS_KICK_PROB)
+    anchor["kick_logit"][idx] = torch.logit(gate).reshape(-1, 1).to(anchor["kick_logit"].dtype)
 
 
 RUN_TARGET_PROB = 0.98    # the move / sprint gates' target on an off-ball run row
@@ -712,7 +739,7 @@ def pass_report_line(trainer, data: dict, batch_size: int, max_rows: int = 40000
     """How the student plays the pass teacher's rows: P(kick), the median 3D
     angle between the kick directions (deg) and the mean power error, no grad."""
     from footballcoach.ai.ppo.bc import _I_KICK_DIR_X, _I_KICK_DIR_Y, _I_KICK_DIR_Z, _I_KICK_POWER
-    rows = report_rows(torch.nonzero(data["bc_pass"] > 0).squeeze(-1), max_rows)
+    rows = report_rows(torch.nonzero(data["bc_pass"] >= 1.0).squeeze(-1), max_rows)
     if len(rows) == 0:
         return "no pass-teacher rows"
     pk, dyaw, dpitch, dp, spin = [], [], [], [], []
@@ -731,7 +758,7 @@ def pass_report_line(trainer, data: dict, batch_size: int, max_rows: int = 40000
             spin.append(e.kick_spin.abs().mean(dim=-1))
     med = lambda z: float(torch.cat(z).median())
     good = (torch.cat(dyaw) < 4.0) & (torch.cat(dpitch) < 5.0)
-    return (f"n={int((data['bc_pass'] > 0).sum())}  P(kick)={float(torch.cat(pk).mean()):.3f}  error median: yaw {med(dyaw):.1f} deg  "
+    return (f"n={int((data['bc_pass'] >= 1.0).sum())}  P(kick)={float(torch.cat(pk).mean()):.3f}  error median: yaw {med(dyaw):.1f} deg  "
             f"pitch {med(dpitch):.1f} deg  power {med(dp):.3f}  |raw spin| {med(spin):.2f}  aim within 4/5 deg {100 * float(good.float().mean()):.0f}%")
 
 

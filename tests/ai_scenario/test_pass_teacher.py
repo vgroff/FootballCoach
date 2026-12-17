@@ -335,3 +335,43 @@ def test_epoch_rows_repeat_the_on_ball_rows_across_parts():
     parts[0]["obs"]["self_feat"][3, _player_field("has_possession")] = 1.0     # a counterfactual copy: not repeated
     assert epoch_rows(parts, 1).tolist() == list(range(7))
     assert sorted(epoch_rows(parts, 3).tolist()) == sorted(list(range(7)) + [1, 4, 6] * 2)
+
+
+def test_soft_label_below_the_margin_is_the_best_kick_with_a_soft_probability(tmp_path):
+    m = _match()
+    a, ex = _expert(m, _model_file(tmp_path, m, -3.0, 3.0), soft_temperature=0.05)
+    lab = ex.label(a, m)
+    assert lab.valid and 0.0 < lab.pass_ < 0.5 and lab.kick_this_tick == lab.pass_
+    assert np.linalg.norm(lab.kick_direction) == pytest.approx(1.0, abs=1e-5)
+    assert ex._kick is None                                   # below the margin: never played
+    m = _match()
+    a, ex = _expert(m, _model_file(tmp_path, m, 3.0, -3.0), soft_temperature=0.05)
+    lab = ex.label(a, m)
+    assert lab.valid and lab.pass_ > 0.5 and ex._kick is not None
+    assert pass_teacher_config.__doc__ and "soft_temperature" in pass_teacher_config.__doc__
+
+
+def test_soft_rows_teach_the_gate_only_where_they_beat_the_teacher():
+    from types import SimpleNamespace
+
+    from footballcoach.ai.ppo.bc import BC_LABEL_DIM, _I_KICK_DIR_X, _I_KICK_POWER, _I_PASS, _I_VALID
+    from footballcoach.ai.ppo.distill_pretrain import SOFT_PASS_ROW, _player_field, attach_pass_targets
+    n = 4
+    sf, of = torch.zeros(n, 80), torch.zeros(n, 3, 80)
+    sf[[0, 1, 2], _player_field("has_possession")] = 1.0                  # row 3: off the ball
+    of[:, 0, _player_field("exists")] = of[:, 0, _player_field("is_own_team")] = 1.0
+    labels = torch.zeros(n, BC_LABEL_DIM)
+    labels[:, _I_VALID] = 1.0
+    labels[:, _I_PASS] = torch.tensor([1.0, 0.3, 0.3, 0.3])
+    labels[:, _I_KICK_DIR_X], labels[:, _I_KICK_POWER] = 1.0, 0.5
+    d = {"obs": {"self_feat": sf, "other_feat": of}, "is_cf": torch.zeros(n, dtype=torch.bool), "bc_labels": labels,
+         "bc_pass": torch.zeros(n), "bc_w": torch.zeros(n), "kl_w": torch.ones(n),
+         "anchor": {"kick_logit": torch.tensor([[-3.0], [0.0], [-3.0], [-3.0]]), "kick_power": torch.zeros(n, 1) + 9,
+                    "kick_direction": torch.zeros(n, 3)}}
+    attach_pass_targets(SimpleNamespace(kick_power_floor=0.03), d, {"bc_labels": labels}, 5.0, 4.0)
+    assert d["bc_pass"].tolist() == [1.0, 0.0, SOFT_PASS_ROW, 0.0]       # row 1: the teacher kicks more (a shot)
+    assert d["kl_w"].tolist() == [5.0, 4.0, 4.0, 1.0]                    # soft rows keep the on-ball weight
+    g = torch.sigmoid(d["anchor"]["kick_logit"]).reshape(-1).tolist()
+    assert g[0] == pytest.approx(0.98, abs=1e-4) and g[1] == pytest.approx(0.5) and g[2] == pytest.approx(0.3, abs=1e-5)
+    assert d["anchor"]["kick_direction"][2].tolist() == pytest.approx([1.0, 0.0, 0.0])
+    assert d["anchor"]["kick_power"][1].item() == 9.0 and d["anchor"]["kick_power"][3].item() == 9.0

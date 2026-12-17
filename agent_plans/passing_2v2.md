@@ -318,3 +318,27 @@ Gradient attribution (`gradprobe.py`). For each slice of PPO's own batch, the ki
 - At checkpoint 1, the push down comes mostly from A's other on-ball moments with B present. A kick there is bad (-0.06), and the gate does not separate those moments from pass moments, so lowering it there lowers it in pass moments too, about 7x the pass rows' own (here neutral) push. Phase 1 and the games without B barely matter.
 - At checkpoint 10, the gate's own gradient pushes up in pass moments, yet the gate kept falling to checkpoint 20. That part is unexplained. Candidates (untested): the trunk moved by other heads or the value loss, or Adam momentum. These are one-step linear estimates on one batch.
 - Implication: the refit left the gate at ~0.5 in pass moments and barely separated it from the nearby moments where kicking is wrong (part 10's plateau). From there PPO's generalisation from the other on-ball moments pulls it down. The next refit has to separate the two sets of moments; the plateau's cause (ball-state features or label timing, part 10) is the lead.
+
+## Part 11: why the refit's kick gate stalls at ~0.5, and soft labels (2026-12-17)
+
+All probes are on fresh phase-2 rollouts of run96 cycle 5 through the trainer's own path, with the pass teacher labelling only (play_prob 0), unless stated.
+
+- **Not opportunity or label timing.** All pass-moment rows have kick opportunity with the ball within 0.5 m. The gate is lower when the ball moves fast (0.71 under 1 m/s, 0.33-0.37 above 3 m/s), but a kick sets the ball's velocity fresh, so those labels are valid. When A does not kick in a pass moment, the next decision is a pass moment again 64-76% of the time (the 30% "runs" were a selection effect of A's own kicks).
+- **Tug of war in the refit's own loss** (`refitgrad.py`, the gate's KL gradient per slice of the stored batch, projected on the mean gate logit of the pass rows). Pass rows +330; A's other on-ball rows with B present -351; off-ball rows -158; everything else ~0. The student kicks too often in both of those (0.09 vs the teacher's 0.06, 0.11 vs 0.07): raising the gate in pass moments raises it next to them.
+- **Learnable, but not as taught** (`softlearn*.py`, `netauc.py`, `gateonly.py`, 30k onside A decisions, episode-blocked held-out 20%):
+
+| model on A's onside on-ball decisions | held-out AUC (pass vs not) | corr with pass score |
+|---|---|---|
+| MLP, other players flattened as stored (B in any of 21 slots) | 0.85-0.87 | 0.59-0.65 |
+| MLP, players in role order, hard target | 0.953 | 0.74 |
+| MLP, players in role order, soft target T 0.06 | 0.966 | 0.83 |
+| run96 c5 kick gate | 0.87 | 0.49 |
+| run87 kick gate | 0.30 (kicks = shots where passing is wrong) | -0.09 |
+| run97 checkpoint 20 kick gate | 0.79 | 0.18 |
+| run96 c5 fine-tuned on the soft gate target only, 2 / 4 / 20 epochs | 0.940 / 0.945 / 0.952 | 0.78 / 0.80 / 0.82 |
+
+The policy network has the capacity: trained on the gate alone, it reaches the dedicated classifier within 2-4 epochs. The refit taught it from ~3.4k hard pass rows, and left every other A decision to run87's anchor, which kicks (shoots) exactly where passing is wrong. Only 17% of A's onside decisions are above the margin; 68% have score < 0. A pass/no-pass learning curve (600 -> 1,251 -> 2,427 hard pass rows, flattened MLP) rises only 0.87 -> 0.89 -> 0.90.
+
+**Change (opt-in `pass_teacher.soft_temperature`, `role_experts.PassModelExpert`, `distill_pretrain.attach_pass_targets`):** every onside on-ball decision of A carries the pass model's best kick with p = sigmoid((score - margin) / T). Above the margin, as before (gate target min(p, 0.98), weight `pass_teacher_weight`). Below it, where p beats the network teacher's own kick chance, the gate target becomes p and the kick heads the pass (bc_pass 0.5, on-ball weight). Where the teacher kicks more (its shots), its label stays. Only kicks above the margin are played (play_prob).
+
+**Refit run98:** from run96 cycle 5, run96's settings plus soft_temperature 0.06, phase-2 expert flags on.

@@ -235,13 +235,14 @@ class RulesExpert:
 def pass_teacher_config(phase_config_key: str) -> Optional[dict]:
     """curriculum.<phase>.pass_teacher (off when absent / null): {"model":
     path, "margin", "pessimism", "min_receive_prob", "max_pitch_deg",
-    "players", "play_prob"}, see PassModelExpert."""
+    "players", "play_prob", "soft_temperature"}, see PassModelExpert."""
     from footballcoach.ai.config import load_ai_config
     cfg = ((load_ai_config().get("curriculum") or {}).get(phase_config_key) or {}).get("pass_teacher")
     if not cfg:
         return None
     cfg = {k: v for k, v in cfg.items() if not k.startswith("_")}
-    unknown = set(cfg) - {"model", "margin", "pessimism", "min_receive_prob", "max_pitch_deg", "players", "play_prob"}
+    unknown = set(cfg) - {"model", "margin", "pessimism", "min_receive_prob", "max_pitch_deg", "players", "play_prob",
+                         "soft_temperature"}
     if unknown or "model" not in cfg:
         raise ValueError(f"{phase_config_key}.pass_teacher: needs 'model'; unknown key(s) {sorted(unknown)}")
     return cfg
@@ -286,7 +287,16 @@ class PassModelExpert(RulesExpert):
     kick is also PLAYED instead of the network's own (``override_gating``, a
     NeuralPlayerAI.gating_override), so the teammate meets real passes to run
     onto while the network cannot pass yet. Refit only: the recorded action is
-    the network's, so PPO must never see such episodes (train.py refuses)."""
+    the network's, so PPO must never see such episodes (train.py refuses).
+
+    ``soft_temperature`` T (config, None = off): every on-ball decision with
+    the teammate onside is labelled with the model's best kick, and ``pass_``
+    / ``kick_this_tick`` = sigmoid((score - margin) / T) instead of a hard 1
+    above the margin and an invalid label below it (score = the kick's goal
+    chance minus the carrier's own play). A hard 0/1 step taught from a few
+    thousand rows left the refit's kick gate at ~0.5 on both sides of it
+    (agent_plans/passing_2v2.md part 11). Only kicks above the margin are
+    played (``play``)."""
 
     def __init__(self, rules_ai, opening_order, player, cfg: dict, play: bool = False) -> None:
         super().__init__(rules_ai, opening_order, player)
@@ -315,11 +325,17 @@ class PassModelExpert(RulesExpert):
             return label
         wanted_of = self._cfg.get("players")
         kick = self._pass(player, match) if wanted_of is None or player.player_id in wanted_of else None
-        self._kick = kick
         if kick is None:
             from footballcoach.ai.ppo.bc import BCLabel
             return BCLabel.invalid()
-        return self._pass_label(player, match, kick)
+        temp = self._cfg.get("soft_temperature")
+        if temp is None:
+            self._kick = kick
+            return self._pass_label(player, match, kick)
+        import math
+        z = (kick["score"] - float(self._cfg.get("margin", 0.1))) / float(temp)
+        self._kick = kick if z > 0.0 else None
+        return self._pass_label(player, match, kick, 1.0 / (1.0 + math.exp(-max(-50.0, min(50.0, z)))))
 
     def _pass(self, player, match) -> Optional[dict]:
         import numpy as np
@@ -342,10 +358,11 @@ class PassModelExpert(RulesExpert):
             {"carrier": player, "mate": mates[0], "defender": outfield[0], "keeper": keepers[0]},
             attacking_direction_sign(player.team), beyond, match.time_s, match.pitch.half_length, match.pitch.half_width,
             np.random.default_rng(seed), margin=float(c.get("margin", 0.1)), pessimism=float(c.get("pessimism", 1.0)),
-            min_receive_prob=float(c.get("min_receive_prob", 0.0)), max_pitch_deg=c.get("max_pitch_deg"))
+            min_receive_prob=float(c.get("min_receive_prob", 0.0)), max_pitch_deg=c.get("max_pitch_deg"),
+            always=c.get("soft_temperature") is not None)
 
     @staticmethod
-    def _pass_label(player, match, kick: dict) -> "BCLabel":
+    def _pass_label(player, match, kick: dict, p: float = 1.0) -> "BCLabel":
         import math
 
         import numpy as np
@@ -354,7 +371,7 @@ class PassModelExpert(RulesExpert):
         from footballcoach.ai.ppo.bc import BCLabel
         c = math.cos(kick["pitch"])
         return BCLabel(
-            pass_=1.0, kick_this_tick=1.0,
+            pass_=p, kick_this_tick=p,
             kick_direction=np.array([c * math.cos(kick["yaw"]), c * math.sin(kick["yaw"]), math.sin(kick["pitch"])],
                                     dtype=np.float32),
             kick_power_fraction=kick["power"], kick_spin=np.zeros(3, dtype=np.float32),
