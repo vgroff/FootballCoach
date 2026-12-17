@@ -217,6 +217,10 @@ class _UpdateStats:
     edge_penalty: list = dataclasses.field(default_factory=list)
     edge_power_out: list = dataclasses.field(default_factory=list)
     edge_spin_out: list = dataclasses.field(default_factory=list)
+    # Gate edge penalty (bc.gate_logit_edge_penalty) per mb (0-dim tensors,
+    # synced once at the end): the term, and per gate the row fraction outside.
+    gate_penalty: list = dataclasses.field(default_factory=list)
+    gate_out: dict = dataclasses.field(default_factory=dict)
     ratios: list = dataclasses.field(default_factory=list)
     entropy_breakdown: dict = dataclasses.field(default_factory=dict)
     # BC source id -> [per-GROUP_ROW_COLUMNS mean loss over its valid
@@ -1258,6 +1262,14 @@ class PPOUpdateMixin(PPOUpdateDiagnosticsMixin):
                      f"{self.bounded_head_edge_high:g}]: power {100 * out['power_out']:.2f}%  "
                      f"spin {100 * out['spin_out']:.2f}%  edge penalty {out['penalty']:.3g} "
                      f"(coef {self.bounded_head_edge_penalty_coef:g})")
+        # Gate saturation, always logged (shows a run-off before the penalty is on).
+        if stats.gate_out:
+            g = {k: 100.0 * float(torch.stack(v).mean()) for k, v in stats.gate_out.items()}
+            out["gate_penalty"] = float(torch.stack(stats.gate_penalty).mean()) if stats.gate_penalty else 0.0
+            out["gate_out"] = g
+            log.info(f"[gates] rows with P outside [{self.gate_logit_edge_p:g}, 1-{self.gate_logit_edge_p:g}]: "
+                     + "  ".join(f"{k.replace('_logit', '')} {v:.1f}%" for k, v in g.items())
+                     + f"  gate penalty {out['gate_penalty']:.3g} (coef {self.gate_logit_edge_penalty_coef:g})")
         return out
 
     @staticmethod
@@ -1428,7 +1440,8 @@ class PPOUpdateMixin(PPOUpdateDiagnosticsMixin):
         """One PPO gradient step on rows mb_idx. Returns True when the KL measured
         after the step exceeds target_kl (stop the update: this limits drift past
         the trust region to one step rather than the rest of the epochs)."""
-        from footballcoach.ai.ppo.bc import bounded_head_edge_penalty, direction_magnitude_reg
+        from footballcoach.ai.ppo.bc import (bounded_head_edge_penalty, direction_magnitude_reg,
+                                             gate_logit_edge_penalty)
 
         mb_obs = self._minibatch_obs(ctx.batch, mb_idx)
         mb_adv = ctx.adv[mb_idx].to(self.device)
@@ -1495,12 +1508,20 @@ class PPOUpdateMixin(PPOUpdateDiagnosticsMixin):
             e_heads, self.bounded_head_edge_penalty_coef, self.bounded_head_edge_low, self.bounded_head_edge_high,
             row_weights=(mb_actions["kick"].reshape(-1) > 0.5).float(), return_stats=True,
         )
+        # Gate edge penalty (bc.gate_logit_edge_penalty): the four gates'
+        # logits outside +-logit(1 - p); 0 when the coef is 0.
+        gate_pen, gate_out = gate_logit_edge_penalty(
+            e_heads, self.gate_logit_edge_penalty_coef, self.gate_logit_edge_p, return_stats=True)
+        stats.gate_penalty.append(gate_pen.detach().reshape(()))
+        for _gk, _gv in gate_out.items():
+            stats.gate_out.setdefault(_gk, []).append(_gv)
         total_loss = (policy_loss
                       + self.vf_coef * value_loss
                       - ctx.ent_coef * (entropy + _kick_ent_boost)
                       + self._dir_spread_reg()
                       + direction_magnitude_reg(e_heads, self._bc_dir_mag_reg_coef)
-                      + edge_pen)
+                      + edge_pen
+                      + gate_pen)
         bc_loss_val = torch.zeros(1, device=self.device)
         if ctx.has_bc:
             bc_loss_val, bc_aux = self._ppo_bc_aux_loss(ctx, stats, mb_idx, d_heads, e_heads)

@@ -1135,6 +1135,52 @@ def bounded_head_edge_penalty(
     return pen, {"power_out": power_out, "spin_out": spin_out}
 
 
+GATE_LOGIT_KEYS = ("exec_move_logit", "sprint_logit", "kick_logit", "tackle_attempt_logit")
+
+
+def gate_logit_bound(p_min: float) -> float:
+    """The logit bound for gate probabilities in [p_min, 1 - p_min]."""
+    return math.log((1.0 - p_min) / p_min)
+
+
+def gate_logit_edge_penalty(exec_heads, coef: float, p_min: float, return_stats: bool = False):
+    """Soft edge penalty on the four execution GATES (move, sprint, kick,
+    tackle_attempt; agent_plans/phase3_3v3_plan.md, gate saturation, user
+    2026-12-17): with B = logit(1 - p_min),
+
+        penalty = coef * sum over gates of mean over rows of relu(|logit| - B)^2
+
+    Exactly zero (value and gradient) inside [-B, B], so play inside the band
+    is untouched; outside, a pull back that grows with the distance. Soft, not
+    a clamp in the network: a hard clamp has no gradient past the bound, so the
+    raw logit could keep running off underneath it. Why: a gate at logit -20
+    is never sampled the other way (P ~ 2e-9), so PPO can never find out the
+    other action pays, and the entropy bonus cannot help (its gradient ~
+    p(1 - p)); at p_min = 1e-4 a common situation still gets its rare action
+    tried dozens of times per rollout. Every row (a gate's logit is one
+    function of the state; bounding it everywhere also bounds it where it
+    becomes live). ``coef <= 0`` = an inert zero.
+
+    ``return_stats``: also {gate: fraction of rows outside the band} (no-grad
+    0-dim tensors) for the training log."""
+    device = exec_heads.kick_logit.device
+    zero = torch.zeros((), device=device)
+    if coef <= 0.0 and not return_stats:
+        return zero
+    bound = gate_logit_bound(p_min)
+    pen = zero
+    stats = {}
+    for k in GATE_LOGIT_KEYS:
+        lg = getattr(exec_heads, k).reshape(-1)
+        if coef > 0.0:
+            pen = pen + (torch.relu(lg.abs() - bound) ** 2).mean()
+        if return_stats:
+            with torch.no_grad():
+                stats[k] = (lg.abs() > bound).float().mean()
+    pen = coef * pen if coef > 0.0 else zero
+    return (pen, stats) if return_stats else pen
+
+
 def bc_edge_penalty(trainer, exec_heads, labels: torch.Tensor) -> torch.Tensor:
     """``bounded_head_edge_penalty`` for a BC training path: the trainer's
     configured coef / band (ppo.bounded_head_edge_penalty_*, read in

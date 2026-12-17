@@ -52,7 +52,7 @@ DEFAULTS = {"counterfactual": True, "counterfactual_weight": 1.0, "kl_coef": 5.0
             "label_smoothing": 0.0, "epochs": 6, "lr": 1e-4, "lr_warmup_steps": 0, "batch_size": 8000,
             "rollout_steps": 540000, "num_rollouts": 4, "aggregate_cycles": 1,
             "counterfactual_kick_only_phases": (), "holdout_episode_fraction": 0.0, "holdout_reference": None,
-            "teacher_hide_attacking_keeper": False}
+            "teacher_hide_attacking_keeper": False, "gate_target_bound_p": 0.0}
 
 
 def hide_attacking_keeper(obs: dict) -> dict:
@@ -297,6 +297,24 @@ def smooth_bernoulli_targets(anchor: dict, eps: float) -> dict:
     return out
 
 
+def cap_gate_targets(anchor: dict, p_min: float) -> dict:
+    """The teachers' four execution-GATE targets (exec_move, sprint, kick,
+    tackle_attempt) clamped to |logit| <= logit(1 - p_min), i.e. P in
+    [p_min, 1 - p_min] (distill_pretrain.gate_target_bound_p; the refit that
+    pulls saturated gates into the band before PPO's gate edge penalty, see
+    bc.gate_logit_edge_penalty). Only the gates: the decision heads (the pass
+    head among them) keep their targets. ``p_min <= 0`` = unchanged."""
+    if p_min <= 0.0:
+        return anchor
+    from footballcoach.ai.ppo.bc import GATE_LOGIT_KEYS, gate_logit_bound
+    b = gate_logit_bound(p_min)
+    out = dict(anchor)
+    for k in GATE_LOGIT_KEYS:
+        if k in out:
+            out[k] = out[k].clamp(-b, b)
+    return out
+
+
 def soft_actions(anchor: dict, n: int) -> dict:
     """The teacher's move / kick probabilities as the KL's sub-head weights."""
     z = torch.zeros(n, 1)
@@ -422,8 +440,12 @@ def minibatch_loss(trainer, mb: dict, ret_std: float, kl_coef: float, value_coef
         float(getattr(trainer, "bounded_head_edge_low", 0.01)), float(getattr(trainer, "bounded_head_edge_high", 0.99)),
         row_weights=mb["actions"]["kick"].reshape(-1).float() * trained,
     )
+    # Gate edge penalty (ppo.gate_logit_edge_penalty_*; 0 = off), every row.
+    from footballcoach.ai.ppo.bc import gate_logit_edge_penalty
+    gate = gate_logit_edge_penalty(e, float(getattr(trainer, "gate_logit_edge_penalty_coef", 0.0)),
+                                   float(getattr(trainer, "gate_logit_edge_p", 1e-4)))
     spin = pass_spin_loss(trainer, e, mb) if "bc_pass" in mb else 0.0
-    return kl_coef * (kl_train + spin) + value_coef * vloss + bc + mag + edge, vloss, kl, bc_logged
+    return kl_coef * (kl_train + spin) + value_coef * vloss + bc + mag + edge + gate, vloss, kl, bc_logged
 
 
 def _slice(data: dict, idx: torch.Tensor, device) -> dict:
@@ -1063,12 +1085,12 @@ def distill_pretrain(trainer, phase_id: int, cfg: Optional[dict] = None, checkpo
                 d = build_copies(o, r, phases, bool(cfg["counterfactual"]), float(cfg["counterfactual_weight"]),
                                  counterfactual_rows=cf_rows)
                 attach_role_bc(d, b, role_bc)
-                d["anchor"] = smooth_bernoulli_targets(
+                d["anchor"] = cap_gate_targets(smooth_bernoulli_targets(
                     kick_only_counterfactuals(trainer, d, teacher_anchor(trainer, d["obs"], d["target_phase"], teachers, bs,
                                                                          hide_keeper=hide_keeper),
                                               teachers, cfg["counterfactual_kick_only_phases"], bs,
                                               hide_keeper=hide_keeper),
-                    float(cfg["label_smoothing"]))
+                    float(cfg["label_smoothing"])), float(cfg.get("gate_target_bound_p") or 0.0))
                 attach_run_targets(d, run_weight, flight_weight)
                 if pass_on:
                     attach_pass_targets(trainer, d, b, pass_coeff, pass_on_ball_weight)

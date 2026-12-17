@@ -414,6 +414,10 @@ class PPOTrainer(PPOUpdateMixin, PPGMixin, PretrainingMixin, ActionSamplingMixin
         self.bounded_head_edge_penalty_coef = float(ppo_cfg.get("bounded_head_edge_penalty_coef", 0.0))
         self.bounded_head_edge_low = float(ppo_cfg.get("bounded_head_edge_low", 0.01))
         self.bounded_head_edge_high = float(ppo_cfg.get("bounded_head_edge_high", 0.99))
+        # Gate edge penalty (bc.gate_logit_edge_penalty): the four execution
+        # gates' logits outside +-logit(1 - p), in PPO and the distill refit. 0 = off.
+        self.gate_logit_edge_penalty_coef = float(ppo_cfg.get("gate_logit_edge_penalty_coef", 0.0))
+        self.gate_logit_edge_p = float(ppo_cfg.get("gate_logit_edge_p", 1e-4))
         # agent_plans/masked_action_training_plan.md: per-decision "could the action take effect" flags
         # (entities/action_opportunity.py). log_* = Phase-1 diagnostics only; mask_* = Phase-3 training masks
         # (kick / tackle gates on opportunity rows, kick_dir / kick_power on rows where a kick fired).
