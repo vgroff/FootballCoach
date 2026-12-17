@@ -52,3 +52,28 @@ The noise floor (same state, slots reshuffled) is exactly 0: the network is perm
 **Teacher hook:** masking the keeper's slot (`distill_pretrain.hide_attacking_keeper`) gives heads identical to removing him from the match (maskeq.py on run100; also a test on a random network). The opt-in `distill_pretrain.teacher_hide_attacking_keeper` shows the teacher every row with the attacking keeper hidden, at both places the teacher runs (teacher_anchor, kick_only_counterfactuals).
 
 **Next:** refit with `attacking_keeper_prob` ~0.5 in phase-2 trials. Teacher and student both start from a run100 checkpoint, teacher_hide_attacking_keeper on; then the probe again, then PPO. The refit is a multi-process collection, so it cannot run next to run100.
+
+### Refit run101 (2026-12-17, from run100 checkpoint 53; run100 stopped there with the user's go-ahead)
+
+Six cycles; phase-2 real KL to the keeper-blind teacher after each: 0.0196 / 0.0126 / 0.0083 / 0.0119 / 0.0097 / 0.0066 (before cycle 1: 2.43). Snapshots cycle1-4 and cycle6 (cycle 5 was overwritten before it was copied).
+
+Own-keeper probe, 100 matches per tier, same seeds (goals / B first after A's first kick):
+
+| | hard | training |
+|---|---|---|
+| run100 ckpt 53, no own keeper | 47% / 57 | 70% / 21 |
+| run100 ckpt 45, with own keeper | 32% / 13 | 58% / 1 |
+| run101 cycle 6, no own keeper | 46% / 59 | 70% / 23 |
+| run101 cycle 6, with own keeper | 46% / 61 | 70% / 22 |
+
+Per decision, keeper visible vs hidden:
+
+| | before (run100 ckpt 53, hard) | after (cycle 6) |
+|---|---|---|
+| A/B on the ball: \|dP(kick)\| | 0.20 | 0.002 |
+| A/B on the ball: kick direction | 22° | 0.2° |
+| A/B on the ball: \|dV\| | 0.61 | 0.02 |
+| defender: \|dV\| | 0.83 | 0.04 |
+| keeper: \|dV\| | 0.44 | 0.03 |
+
+The refit worked: play is the same with or without the own keeper, and the same as run100 without him. Cycle 1 alone had done most of it; its 39% vs 45% hard-tier gap was seed noise (48% on the first 50 seeds).
