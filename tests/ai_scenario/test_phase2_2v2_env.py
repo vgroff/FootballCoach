@@ -36,7 +36,8 @@ def _fingerprint(p):
 
 def _env(prob: float, controllers=RULES):
     env = build_role_env(PHASE2, controller_weights=controllers)
-    env.scenario_kwargs = {**env.scenario_kwargs, "second_attacker_prob": prob, "no_keeper_prob": 0.0}
+    env.scenario_kwargs = {**env.scenario_kwargs, "second_attacker_prob": prob, "no_keeper_prob": 0.0,
+                           "second_defender_prob": 0.0}
     return env
 
 
