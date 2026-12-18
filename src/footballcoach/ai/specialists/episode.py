@@ -36,6 +36,12 @@ class Takeover:
     action: Optional[dict]                # the specialist's act() output (None for the main arm)
     run_until_tick: int = -1
     kick_tick: Optional[int] = None       # first tick with kicker.kick_count > kick_count_before
+    # The frozen main critic's value for the kicker at the takeover decision,
+    # and for the runner at his first decision after touching the ball (pass
+    # shaping: the value gain of the pass).
+    kicker_value: Optional[float] = None
+    recv_decision_tick: Optional[int] = None
+    recv_value: Optional[float] = None
 
 
 @dataclass
@@ -93,14 +99,55 @@ def shooter_reward(event: str, cfg: dict) -> float:
     return float(cfg["shooter"].get(event, 0.0))
 
 
-def passer_reward(state: EpisodeState, final_outcome: str, cfg: dict) -> tuple[float, bool]:
-    """(reward, teammate touched after the takeover)."""
+# Shooter-rule event -> the passer's pass result.
+_PASS_RESULT = {"pass": "completed", "blocked": "intercepted", "save": "intercepted", "end_line": "out",
+                "touchline": "out", "self": "self", "none": "none", "no_kick": "none", "goal": "direct_goal"}
+
+
+def pass_result(state: EpisodeState, event: str, final_outcome: str, end_tick: int) -> str:
+    """completed / offside / intercepted / out / self / none / direct_goal: what
+    happened to the kick as a pass. A first touch by the teammate that is
+    called offside (the trial ends on that touch) is "offside"; a "pass" to
+    anyone but the runner (the own keeper) is "none"."""
+    res = _PASS_RESULT.get(event, "none")
+    tk = state.takeover
+    if res == "completed":
+        first = next((t for t in state.touches if t.tick >= tk.kick_tick and t.player_id != tk.kicker_id), None)
+        if first is None or first.player_id != tk.runner_id:
+            return "none"
+        if final_outcome == "offside" and end_tick - first.tick <= 2:
+            return "offside"
+    return res
+
+
+def passer_reward(state: EpisodeState, event: str, final_outcome: str, end_tick: int, cfg: dict) -> tuple[float, dict]:
+    """The passer's shaped reward and its parts (config specialists.rewards.passer;
+    user 2026-12-18: a completed pass must beat a failed one even without a goal,
+    and the best pass should be found fast).
+
+    - pass result: completed > (none / self) > out > intercepted / offside;
+    - completed: plus value_gain_coef * (main critic for the teammate at his
+      first decision after the reception - main critic for the kicker at the
+      takeover), clipped to +-value_gain_clip: a pass into a better position
+      (by the frozen main network's own estimate of the attack's outcome) pays
+      more. Untested shaping; the critic's R2 is ~0.75;
+    - a goal after the teammate touched the ball pays goal_with_teammate on
+      top; a goal without his touch goal_without_teammate.
+    """
+    p = cfg["passer"]
     tk = state.takeover
     touched = tk is not None and tk.runner_id is not None and any(
         t.player_id == tk.runner_id and t.tick >= tk.tick for t in state.touches)
-    if final_outcome != "goal":
-        return 0.0, touched
-    return (float(cfg["passer"]["goal_with_teammate"]) if touched else float(cfg["passer"]["goal_without_teammate"])), touched
+    res = pass_result(state, event, final_outcome, end_tick) if tk is not None else "none"
+    parts = {"result": res, "touched": touched, "pass": float(p.get(res, 0.0)), "value_gain": 0.0, "goal": 0.0}
+    if res == "completed" and tk.kicker_value is not None and tk.recv_value is not None:
+        gain = float(p.get("value_gain_coef", 0.0)) * (tk.recv_value - tk.kicker_value)
+        clip = float(p.get("value_gain_clip", 1.0))
+        parts["value_gain"] = max(-clip, min(clip, gain))
+        parts["raw_value_gain"] = tk.recv_value - tk.kicker_value
+    if final_outcome == "goal":
+        parts["goal"] = float(p["goal_with_teammate"] if touched else p["goal_without_teammate"])
+    return parts["pass"] + parts["value_gain"] + parts["goal"], parts
 
 
 def _obs_np(obs_dict) -> dict:
@@ -142,12 +189,31 @@ def run_episode(env, main_sample_fn: Callable, policies: dict, choose_arm: Calla
     attacking_team = env._attacking_team
     dt = match.dt_s
 
+    # The frozen main critic's value at each attacker's latest decision: wrap
+    # the instance's apply() (it receives the sampled (action, log_prob,
+    # value, ...) and calls gating_override inside it).
+    last_value: dict = {}
+
+    def wrap_apply(ai, pid: str) -> None:
+        orig = ai.apply
+
+        def apply(player, match_, result):
+            last_value[pid] = float(result[2])
+            return orig(player, match_, result)
+
+        ai.apply = apply
+
     def make_hook(pid: str):
         player = match.player_by_id(pid)
 
         def hook(gating) -> None:
             tk = state.takeover
             if tk is not None:
+                if (pid == tk.runner_id and tk.recv_decision_tick is None
+                        and any(t.player_id == pid and t.tick >= tk.tick for t in state.touches)):
+                    # The teammate's first decision after he touched the ball.
+                    tk.recv_value = last_value.get(pid)
+                    tk.recv_decision_tick = match.tick_index
                 if (pid == tk.runner_id and tk.action is not None and "run_direction" in tk.action
                         and match.tick_index < tk.run_until_tick and match.ball.possessed_by != pid):
                     d = tk.action["run_direction"]
@@ -196,6 +262,7 @@ def run_episode(env, main_sample_fn: Callable, policies: dict, choose_arm: Calla
                 kicker_obs=_obs_np(kicker_obs_t),
                 runner_obs=_obs_np(runner_obs_t) if runner_obs_t is not None else None,
                 action=action,
+                kicker_value=last_value.get(pid),
             )
             if action is not None and "run_direction" in action:
                 tk.run_until_tick = match.tick_index + int(round(action["run_duration_s"] / dt))
@@ -207,7 +274,9 @@ def run_episode(env, main_sample_fn: Callable, policies: dict, choose_arm: Calla
         return hook
 
     for pid in attackers:
-        match.player_by_id(pid).ai.gating_override = make_hook(pid)
+        ai = match.player_by_id(pid).ai
+        wrap_apply(ai, pid)
+        ai.gating_override = make_hook(pid)
 
     done, info = False, None
     kicker = None
@@ -242,11 +311,16 @@ def run_episode(env, main_sample_fn: Callable, policies: dict, choose_arm: Calla
     # Every arm is scored by every specialist's rule (comparable kick mixes);
     # "reward" is the arm's own training reward.
     ev = shooter_event(state, outcome, end_tick, attacking_team, players, dt, cfg)
-    p_reward, touched = passer_reward(state, outcome, cfg["rewards"])
+    p_reward, p_parts = passer_reward(state, ev, outcome, end_tick, cfg["rewards"])
     rec["event"] = ev
     rec["shooter_reward"] = shooter_reward(ev, cfg["rewards"])
     rec["passer_reward"] = p_reward
-    rec["teammate_touched"] = touched
+    rec["pass_result"] = p_parts["result"]
+    rec["pass_value_gain"] = p_parts["value_gain"]
+    rec["pass_raw_value_gain"] = p_parts.get("raw_value_gain")
+    rec["teammate_touched"] = p_parts["touched"]
+    rec["kicker_value"] = state.takeover.kicker_value
+    rec["recv_value"] = state.takeover.recv_value
     rec["reward"] = {"shooter": rec["shooter_reward"], "passer": p_reward}.get(arm, float(true_reward))
     if state.takeover.action is not None:
         a = state.takeover.action

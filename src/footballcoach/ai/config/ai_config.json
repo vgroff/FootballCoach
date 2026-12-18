@@ -890,7 +890,8 @@
     "resolve_max_s": 4.0,
     "goal_after_deflection_s": 1.0,
     "run_max_s": 3.0,
-    "run_duration_init_frac": 0.4,
+    "run_duration_init_frac": 0.08,
+    "_comment_run_duration_init_frac": "0.4 (1.2 s) -> 0.08 (0.24 s, one decision) 2026-12-19: a 1.2 s blind sprint cut completed passes from 38% to 6% at init (150 two-attacker episodes each; main_kick 42%). Runs can still grow (logit std 0.5).",
     "init_kick_sideways_deg": 10.0,
     "init_kick_elevation_deg": 8.0,
     "init_kick_power_std": 0.35,
@@ -900,7 +901,8 @@
     "_comment_init": "Loose starting spreads (user: very loose, allowed to sharpen relatively quickly via spread_lr). Untested numbers.",
     "rewards": {
       "shooter": {"goal": 1.0, "save": 0.3, "end_line": 0.1, "touchline": -0.2, "blocked": -0.2, "pass": -0.4, "self": -0.6, "none": 0.0, "no_kick": 0.0},
-      "passer": {"goal_with_teammate": 1.0, "goal_without_teammate": -0.25},
+      "passer": {"completed": 0.4, "value_gain_coef": 0.25, "value_gain_clip": 0.5, "offside": -0.4, "intercepted": -0.4, "out": -0.3, "self": -0.2, "none": -0.2, "direct_goal": 0.0, "goal_with_teammate": 1.0, "goal_without_teammate": -0.25},
+      "_comment_passer": "Passer v2 (user 2026-12-18: a completed pass must beat a failed one even without a goal; shape for the best pass fast). Pass result (episode.pass_result) from the shooter-rule event: completed (the runner touches it first) +0.4; offside on that touch -0.4; intercepted (defender / keeper first) -0.4; out -0.3; self / none -0.2. Completed also gets value_gain_coef * (main critic for the runner at his first decision after the reception - main critic for the kicker at the takeover), clipped to +-value_gain_clip (0.5 keeps the worst completed pass, -0.1, above every failure). Goal after the runner touched +1.0, without -0.25. Untested shaping.",
       "_comment": "Shooter: from the first thing that happens to the kick (episode.shooter_event). User's order: goal > save > end line; penalties blocked, pass, kick to himself read as increasing severity. Passer: goal only counts if the teammate touched the ball after the takeover; small penalty otherwise so it does not learn to avoid goals. Wildcard: reward.phase2.terminal.attacker."
     },
     "workers": 12,

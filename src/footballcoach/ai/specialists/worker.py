@@ -73,7 +73,8 @@ class Collector:
                 h = hashlib.sha1(rec["kicker_obs"]["self_feat"].tobytes()).hexdigest()[:16]
                 rows.append({"seed": seed, "arm": arm, "obs_hash": h,
                              **{k: rec[k] for k in ("goal", "true_reward", "event", "teammate_touched", "kicked",
-                                                    "n_attackers", "outcome", "shooter_reward", "passer_reward")}})
+                                                    "n_attackers", "outcome", "shooter_reward", "passer_reward",
+                                                    "pass_result")}})
         return rows
 
 

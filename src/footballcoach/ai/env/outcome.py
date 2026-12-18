@@ -321,9 +321,13 @@ def classify_attack_defence_outcome(raw_outcome: str, final_match: Match, *, att
       the ball is loose and over the goal line being attacked, "attacker_out"
       for anything else (dribbled out, kicked over a touchline).
     - "offside": an attacker touched the ball while restricted (Law 11,
-      engine/offside.py); passed through. Raises ValueError if the call was
-      against a defending player (the defence winning the ball ends the
-      trial first, so it cannot happen in this vocabulary).
+      engine/offside.py); passed through. A call against a DEFENDING player
+      is the defence winning the ball (which ends the trial anyway): "saved"
+      if he is their goalkeeper, else "defence_possession". It happens since
+      defender_2 can spawn in the attackers' half (second_defender_field_prob,
+      2026-12-18): a defence teammate's deflection (not possession, so the
+      trial goes on) reaches him beyond the attackers' line and his pickup is
+      called (crashed specialists run 1 at iteration 6).
     - "timeout" is passed through (the env's own clock).
 
     "Last to possess" is Ball.last_touched_by_player_id, which only possession
@@ -340,8 +344,11 @@ def classify_attack_defence_outcome(raw_outcome: str, final_match: Match, *, att
         return raw_outcome
     if raw_outcome == "offside":
         call = final_match.offside_state.call
-        if call is None or call.team != attacking_team:
-            raise ValueError(f"raw outcome 'offside' without an attacking-team offside call ({call!r})")
+        if call is None:
+            raise ValueError("raw outcome 'offside' without an offside call")
+        if call.team != attacking_team:
+            called = final_match.player_by_id(call.player_id)   # a missing id is a bug: raise
+            return "saved" if called.is_goalkeeper else "defence_possession"
         return "offside"
     ball = final_match.ball
     if raw_outcome in ("saved", "dispossessed"):

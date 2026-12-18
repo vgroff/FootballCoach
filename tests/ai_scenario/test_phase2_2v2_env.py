@@ -328,6 +328,16 @@ def test_an_offside_call_against_the_second_attacker_is_offside(m2):
     assert classify_attack_defence_outcome("offside", m2, attacking_team=Team.LEFT) == "offside"
 
 
+@pytest.mark.parametrize("called,expected", [("defender", "defence_possession"), ("keeper", "saved")])
+def test_an_offside_call_against_the_defence_is_the_defence_winning_the_ball(m2, called, expected):
+    """defender_2's field spawn can put a defender in the attackers' half; a
+    defence teammate's deflection reaching him there is called offside
+    (crashed specialists run 1). That is the defence winning the ball."""
+    m2.offside_state.call = OffsideCall(player_id=called, team=Team.RIGHT, tick_index=0, time_s=0.0,
+                                        touch_kind="possession")
+    assert classify_attack_defence_outcome("offside", m2, attacking_team=Team.LEFT) == expected
+
+
 def test_a_pass_received_by_the_second_attacker_does_not_end_the_trial(m2):
     m2.ball.possessed_by = "attacker_2"
     out, _ = detect_trial_outcome(

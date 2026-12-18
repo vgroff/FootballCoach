@@ -64,13 +64,49 @@ def test_shooter_event_without_a_kick_is_no_kick():
     assert shooter_event(st, "goal", 120, Team.LEFT, _players(), DT, _cfg()) == "no_kick"
 
 
-def test_passer_reward_needs_the_teammate():
+def _passer(st, outcome, end):
     cfg = _cfg()
+    ev = shooter_event(st, outcome, end, Team.LEFT, _players(), DT, cfg)
+    return passer_reward(st, ev, outcome, end, cfg["rewards"])
+
+
+def test_passer_reward_goal_needs_the_teammate():
+    p = _cfg()["rewards"]["passer"]
     with_mate = _state([(110, "attacker_2", "possession"), (130, "attacker_2", "kick")])
-    alone = _state([])
-    assert passer_reward(with_mate, "goal", cfg["rewards"]) == (cfg["rewards"]["passer"]["goal_with_teammate"], True)
-    assert passer_reward(alone, "goal", cfg["rewards"]) == (cfg["rewards"]["passer"]["goal_without_teammate"], False)
-    assert passer_reward(with_mate, "saved", cfg["rewards"]) == (0.0, True)
+    r, parts = _passer(with_mate, "goal", 150)
+    assert parts["result"] == "completed" and parts["touched"]
+    assert r == pytest.approx(p["completed"] + p["goal_with_teammate"])        # no values captured: no gain term
+    r, parts = _passer(_state([]), "goal", 120)
+    assert parts["result"] == "direct_goal" and not parts["touched"]
+    assert r == pytest.approx(p["direct_goal"] + p["goal_without_teammate"])
+
+
+def test_a_completed_pass_beats_every_failure_without_a_goal():
+    p = _cfg()["rewards"]["passer"]
+    worst = _state([(110, "attacker_2", "possession")])
+    worst.takeover.kicker_value, worst.takeover.recv_value = 3.0, -3.0         # gain clipped to -value_gain_clip
+    r_worst, parts = _passer(worst, "timeout", 400)
+    assert parts["value_gain"] == pytest.approx(-p["value_gain_clip"])
+    failures = [
+        _passer(_state([(110, "defender", "possession")]), "defence_possession", 110),
+        _passer(_state([(110, "keeper", "possession")]), "saved", 110),
+        _passer(_state([]), "shot_off_target", 130),
+        _passer(_state([]), "attacker_out", 130),
+        _passer(_state([(110, "attacker", "possession")]), "timeout", 400),
+        _passer(_state([(300, "attacker_2", "possession")]), "timeout", 400),
+        _passer(_state([(110, "attacker_2", "possession")]), "offside", 110),
+    ]
+    assert [f[1]["result"] for f in failures] == ["intercepted", "intercepted", "out", "out", "self", "none", "offside"]
+    assert r_worst > max(f[0] for f in failures)
+
+
+def test_pass_value_gain_rewards_a_better_reception():
+    p = _cfg()["rewards"]["passer"]
+    st = _state([(110, "attacker_2", "possession")])
+    st.takeover.kicker_value, st.takeover.recv_value = 0.5, 1.5
+    r, parts = _passer(st, "timeout", 400)
+    assert parts["raw_value_gain"] == pytest.approx(1.0)
+    assert r == pytest.approx(p["completed"] + p["value_gain_coef"] * 1.0)
 
 
 @pytest.fixture
@@ -112,6 +148,21 @@ def test_specialist_kick_is_forced_and_log_probs_agree(setup):
         assert float(ev["log_prob"][0]) == pytest.approx(a["log_prob"], abs=1e-4)
         assert float(ev["value"][0]) == pytest.approx(a["value"], abs=1e-5)
         assert float(ev["outcome_value"][0]) == pytest.approx(a["outcome_value"], abs=1e-5)
+
+
+def test_the_kicker_value_is_the_main_critic_at_the_takeover_obs(setup):
+    """The pass shaping's baseline is the frozen main critic's value for the
+    exact observation the takeover acted on (white-box: recompute it)."""
+    trainer, pols, cfg = setup
+    for seed in (11, 12):
+        rec = _play(trainer, pols, cfg, "passer", seed=seed)
+        assert rec is not None and rec["kicker_value"] is not None
+        obs = {k: torch.as_tensor(v) for k, v in rec["kicker_obs"].items()}
+        with torch.no_grad():
+            value = float(trainer._sample_action(obs)[2])
+        assert rec["kicker_value"] == pytest.approx(value, abs=1e-5)
+        if rec["pass_result"] == "completed" and rec["recv_value"] is not None:
+            assert rec["pass_raw_value_gain"] == pytest.approx(rec["recv_value"] - rec["kicker_value"])
 
 
 def test_main_net_is_untouched_by_a_specialist_update(setup):

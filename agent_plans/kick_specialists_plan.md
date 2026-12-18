@@ -67,8 +67,25 @@ Shooter, from the first thing that happens to the kick:
 The user listed the penalties as "blocked, pass, kick to himself, roughly in that order"; read as
 increasing severity (a blocked shot is still a shot). Config values, easy to flip.
 
-Passer: goal with the teammate touching the ball after the takeover +1.0; goal without -0.25 (small, so
-it does not learn to avoid goals); anything else 0.
+Passer (v2, 2026-12-19; user: "succeeding in the pass should give a reward over it failing, even if
+they don't score", shaping free to choose for the best pass fastest). `episode.pass_result` maps the
+shooter-rule event to a pass result:
+
+| pass result | reward |
+|---|---|
+| completed (the runner is first to touch it) | +0.4 + value gain (below) |
+| offside on that first touch | -0.4 |
+| intercepted (outfield defender or keeper first) | -0.4 |
+| out (end line / touchline, untouched) | -0.3 |
+| kicker first (self) / nothing in the window / a "pass" to the own keeper | -0.2 |
+| direct goal (no touch by the runner) | 0 |
+
+plus, for a completed pass, 0.25 x (main critic for the runner at his first decision after the
+reception - main critic for the kicker at the takeover), clipped to +-0.5 (so the worst completed pass,
+-0.1, still beats every failure). The kicker's value is a state baseline (no bias); the runner's is the
+frozen main network's own estimate of how good the reception spot is. Plus +1.0 for a goal after the
+runner touched the ball, -0.25 for a goal without. Untested shaping. Smoke at init (run111/ckpt16):
+the raw value gain of completed passes averages ~+0.3 (sd 0.5-1.2).
 
 Wildcard: the trial's normal terminal reward for the attacker role (reward.phase2.terminal.attacker).
 
@@ -138,5 +155,14 @@ iteration ~2000 episodes per specialist + baseline ~10 min.
 - Throughput: ~14 episodes / s with 12 workers; an iteration (5300 episodes) ~6-7 min.
 - PPO run111 stopped at checkpoint 16 (step ~4,555.6M) for this. Specialists run 1 launched 22:03 from
   run111/checkpoint16 (frozen), 400 iterations max, checkpoints/specialists_run1.
-- Watch: the passer's own reward is very sparse (goal after the teammate touched, ~1-2% of episodes).
-  If it does not move, a small teammate-reception bonus is the obvious knob (not applied; user's call).
+- Run 1 crashed at iteration 6 (22:46): defender_2's field spawn can leave him in the attackers' half;
+  picking up a defensive deflection there was called offside against the DEFENCE, and
+  classify_attack_defence_outcome raised (it assumed only attackers get called). Fix: an offside call
+  on the defence is the defence winning the ball (defence_possession, or saved for a keeper); test in
+  test_phase2_2v2_env.py. This also affected normal PPO (rare).
+- Run 1, iterations 0-5: passer / wildcard completed passes only 8-9% vs shooter 25-31% and main_kick
+  36-42%. Cause (tested, 150 two-attacker episodes each at init): the forced teammate run, init 0.4 of
+  3 s = 1.2 s of blind sprinting. Completed passes 6% at 1.2 s, 38% at 0.24 s (main_kick 42%, shooter
+  39%). run_duration_init_frac 0.4 -> 0.08; longer runs must now be learned where they pay.
+- Passer reward v2 (above) replaces the sparse goal-only reward.
+- Run 2: fresh dir checkpoints/specialists_run2, same frozen checkpoint (run111/checkpoint16).

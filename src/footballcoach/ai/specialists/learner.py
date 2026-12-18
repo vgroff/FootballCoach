@@ -139,7 +139,13 @@ def arm_summary(records: list) -> dict:
             "teammate_touched_pct": 100.0 * sum(bool(r["teammate_touched"]) for r in rs) / n,
             "kicked_pct": 100.0 * sum(r["kicked"] for r in rs) / n,
             "events": {k: round(100.0 * v / n, 1) for k, v in ev.most_common()},
+            "passer_reward": float(np.mean([r.get("passer_reward", 0.0) for r in rs])),
+            "pass_results": {k: round(100.0 * v / n, 1) for k, v in
+                             collections.Counter(r.get("pass_result", "?") for r in rs).most_common()},
         }
+        gains = [r["pass_raw_value_gain"] for r in rs if r.get("pass_raw_value_gain") is not None]
+        if gains:
+            out[arm]["pass_raw_value_gain"] = float(np.mean(gains))
     return out
 
 
