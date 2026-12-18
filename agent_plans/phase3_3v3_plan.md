@@ -220,3 +220,18 @@ phase mix 1:0.25 2:0.75; B 0.9, defender_2 0.9, defending keeper 0.9, own rules 
   run111 on are not comparable with earlier runs. Attackers start 18-40 m out, so many field spawns
   are behind the ball (recovering runs).
 - PPO run111 from run110/checkpoint14 (step 4,547,540,638), 19:38, no spread reset (commit f21eee7).
+- Finding (run111/checkpoint4, 200 paired 3v3-hard matches, all-network): with defender_2 outside the
+  box A hardly passes. B first to the ball in ~15% of matches (between A and goal 18%, 0-15 m behind A
+  13%, >15 m behind A 15%) vs ~50% with him in the box. Goals 21% box-only vs 26% field-only (A
+  dribbles and shoots instead). Untested guess: unfamiliar inputs (he was only ever in the box); may
+  recover with training. The watchdog re-runs the probe (scratchpad d2field.py, FP=1) every ~10th
+  run111 checkpoint.
+- **Fallback if it doesn't recover: a passing refit with defender_2 present** (user 2026-12-18; the
+  gate edge penalty and entropy may already help passing come back without one). Two routes, both
+  untested:
+  1. Distill refit as run107, with defender_2 trials in the rollouts and the teacher shown the obs
+     with defender_2 removed (as d2probe.py's GHOST mode), so it gives its 2v2 pass decisions. Risk:
+     the teacher is blind to him and may pass into him; maybe only where he is far from the ball and
+     the pass line.
+  2. Extend PassModelExpert._pass beyond exactly 1 mate / 1 outfield opponent / 1 keeper (see "No
+     pass labels with a second defender" above) and refit on expert labels. Also covers phase 3.
