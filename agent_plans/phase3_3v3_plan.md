@@ -153,7 +153,7 @@ phase mix 1:0.25 2:0.75; B 0.9, defender_2 0.9, defending keeper 0.9, own rules 
 ## Before phase 3 (added 2026-12-18)
 
 ### Gate to step 3 ("the phase-2 PPO went well")
-- Passing intact: B-first on the 2v2-hard pass watch ~80-89% (n ~55 passes per 100 matches);
+- Passing not wiped out (user 2026-12-18: some decline is fine; the gate edge penalty should help and the refit code is the fallback). For reference: B-first on the 2v2-hard pass watch ~80-89% (n ~55 passes per 100 matches);
   attackers_vs_rules_2v2 (460 ep) not below ~62% (run108: 66-73%).
 - No regression on the vs-rules role evals (attacker ~74%, defender concedes ~8%, keeper ~13%,
   phase 1 ~55% win).
