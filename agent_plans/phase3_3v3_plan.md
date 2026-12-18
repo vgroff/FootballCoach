@@ -149,3 +149,36 @@ phase mix 1:0.25 2:0.75; B 0.9, defender_2 0.9, defending keeper 0.9, own rules 
   defence 45.9%, old attack vs current defence 47.0% -- possible self-play co-adaptation (each side
   tuned to the current opponent), ~1.5-1.8 SE, first reading; watch it. Missing piece: an
   old-vs-old baseline on the same seeds (compute once, cache) at the next restart.
+
+## Before phase 3 (added 2026-12-18)
+
+### Gate to step 3 ("the phase-2 PPO went well")
+- Passing intact: B-first on the 2v2-hard pass watch ~80-89% (n ~55 passes per 100 matches);
+  attackers_vs_rules_2v2 (460 ep) not below ~62% (run108: 66-73%).
+- No regression on the vs-rules role evals (attacker ~74%, defender concedes ~8%, keeper ~13%,
+  phase 1 ~55% win).
+- Ideally real improvement: the 3v3-style trials (rollout full-3v3 goals ~31-33%) or the
+  cross-checkpoint evals moving. As of run108 checkpoint 26 (~13M steps) nothing has moved.
+- Open flag: clamp-sweep baseline on run108/checkpoint26 (unclamped, 200 paired): 2v2 hard
+  36% goals / B-first 103, vs 46% / 130 at the PPO start (run107/cycle3). ~2 SE, matches the slow
+  pass-watch drift; the 460-ep vs-rules evals do not show it. Check before calling PPO good.
+
+### Gaps for step 3 not in the list above
+- **Both keepers neural.** keeper_att is a rules AI in phase 2; the network's goalkeeper role has only
+  ever defended. Keeping goal for the team in possession (receiving a back-pass, distributing) is new
+  for it. Untested; consider a phase-2 stage with keeper_att neural (goalkeeper role, own reward row)
+  before phase 3, or watch it closely there.
+- **No pass labels with a second defender.** PassModelExpert._pass returns None unless exactly 1 mate,
+  1 outfield opponent and 1 keeper, so 3v3 has no pass teacher; passing there rests on PPO alone.
+- **Eval cost.** 6 neural players x ~60 s episodes: use the new eval cadence keys
+  (eval.role_eval_every_n_rollouts / role_eval_every_n_by_spec) from the start; consider overlapping
+  the next rollout's collection with the evals (untested, real loop change).
+- **Cross-checkpoint baseline.** Add an old-vs-old line (reference vs itself on the same seeds,
+  computed once and cached) so the cross numbers have their own baseline.
+
+### Gate edge 1e-3 -> 3e-3 (in progress 2026-12-18)
+- User: likely fine to loosen the edge to 3e-3 (logit +-5.8) for more exploration, coef stays 1e-3.
+  Yesterday's clamp sweep (run101/cycle6) cost nothing down to 1e-2, elbow at 1e-2..3e-2.
+- Re-checking the clamp on run108/checkpoint26 (none / 1e-3 / 3e-3; 2v2 hard, 2v2 training, 3v3 hard;
+  200 paired). If 3e-3 is still free: restart PPO as run109 from run108's latest checkpoint with
+  ppo.gate_logit_edge_p 0.003; the [gates] percentages jump at the switch (not comparable).
