@@ -311,3 +311,28 @@ def test_role_evals_run_every_n_rollouts(trainer, monkeypatch):
         assert calls == [1, 2, 3]
     finally:
         trainer.phase_mix, trainer._role_eval_every_n, trainer._role_eval_rollouts = None, 1, 0
+
+
+def test_listed_specs_run_every_n_rounds(trainer, monkeypatch, controllers):
+    """eval.role_eval_every_n_by_spec: a listed spec runs on rounds 1, 1+n, ...;
+    unlisted ones every round."""
+    controllers({**NEURAL_ATTACKER, "defender": {"rules": 1, "neural": 1}})
+    calls = []
+
+    def _fake(phase, spec, fn, seeds=None, repeats_per_seed=None, **_k):
+        calls.append((trainer._role_eval_rollouts, spec["name"]))
+        return rpe.RolePhaseEvalResult(phase_name=phase.name, spec_name=spec["name"], episode_tag="t",
+                                       outcomes=["goal"], rewards=[1.0])
+    monkeypatch.setattr(rpe, "run_role_phase_eval", _fake)
+    monkeypatch.setattr(trainer, "_eval_vs_rules", lambda s: None)
+    monkeypatch.setattr(trainer, "_maybe_run_neural_snapshot_eval", lambda s: None)
+    monkeypatch.setattr(trainer, "rollout_eval_trials", 1)
+    trainer.phase_mix, trainer._role_eval_rollouts, trainer._role_eval_cache = {1: 1.0, 2: 3.0}, 0, {}
+    trainer._role_eval_every_n_by_spec = {"defender_vs_rules": 3}
+    try:
+        for _ in range(4):
+            trainer._run_rollout_evals(15.0)
+    finally:
+        trainer.phase_mix, trainer._role_eval_every_n_by_spec, trainer._role_eval_rollouts = None, {}, 0
+    assert [r for r, n in calls if n == "defender_vs_rules"] == [1, 4]
+    assert [r for r, n in calls if n == "attacker_vs_rules"] == [1, 2, 3, 4]

@@ -111,18 +111,29 @@
     "batched_eval": true,
     "eval_envs_per_process": 30,
     "_comment_batched_eval": "When true, every seeded eval in this file (vs-rules, vs-immobile, rules-vs-rules baseline, neural-snapshot comparisons) batches its episodes' decision-network calls across eval_envs_per_process envs at a time per worker process, via ai/eval/seeded_eval.py's run_seeded_evaluation_batched -- the same amortized-dispatch-overhead speedup ppo.batched_rollout gives real rollout collection (see that key's comment), applied to evaluation. False (default) = unchanged: each worker runs its assigned episodes one at a time (batch-of-1 network calls) via run_seeded_evaluation. Neural-vs-neural snapshot eval also batches the opponent's decisions (a second _sample_action_batch call per round, using the frozen snapshot's own weights) when this is true -- rules/immobile opponents have no neural decision to batch either way.",
-    "neural_snapshot_eval_every_n_rollouts": 2,
+    "neural_snapshot_eval_every_n_rollouts": 10,
+    "_comment_neural_snapshot_eval_every_n_rollouts_20261218": "2 -> 10 (user 2026-12-18, PPO run108): 3 x 460 phase-1 episodes = 2.1 min each time, and phase 1 is 25% of the mix.",
     "_comment_neural_snapshot_eval_every_n_rollouts_20261117": "1 -> 4 for the overnight 300M PPO run: with 250k-step rollouts the phase-1 snapshot comparisons would dominate the round time.",
     "neural_snapshot_lookbacks": [
       1,
       0.5
     ],
     "role_eval_every_n_rollouts": 1,
+    "role_eval_every_n_by_spec": {
+      "all_neural": 5,
+      "all_neural_2v2": 5,
+      "all_neural_train_tiers_2v2": 5,
+      "all_neural_own_keeper_2v2": 5,
+      "all_neural_train_tiers_own_keeper_2v2": 5,
+      "all_neural_two_defenders_2v2": 5,
+      "all_neural_train_tiers_two_defenders_2v2": 5
+    },
+    "_comment_role_eval_every_n_by_spec_20261218": "User 2026-12-18 (PPO run108): the all-neural self-play specs (6.1 of the 8.2 min of role evals per checkpoint, and flat by design in self-play) every 5th rollout (1, 6, 11, ...); the vs-rules specs (~2 min, real skill against a fixed opponent, incl. attackers_vs_rules_2v2 = passing) every rollout. Nothing dropped, so numbers stay comparable with earlier runs.",
     "_comment_role_eval_every_n_rollouts_20261218": "Role-phase (phase 2) evals on rollouts 1, 1+n, 1+2n, ... (PPOTrainer._run_rollout_evals). 1 = every rollout, as before. Measured on phase2_run104 checkpoint 6->7: evals 10.7 of 13.5 min (role evals 8.2 min: 19 specs x 460 episodes, the six all-neural 2v2/3v3 ones 5.6 min; phase-1 snapshot comparisons 2.1 min every 2nd rollout), training 2.8 min. They run strictly between rollouts, so they are pure overhead.",
     "cross_checkpoint_eval": {
-      "checkpoint": null,
+      "checkpoint": "checkpoints/phase2_run107/cycle3.pt",
       "specs": ["all_neural_2v2", "all_neural_own_keeper_2v2"],
-      "every_n_rollouts": 1
+      "every_n_rollouts": 5
     },
     "_comment_cross_checkpoint_eval_20261218": "Role-phase cross-checkpoint evals (user 2026-12-18; PPOTrainer._eval_cross_checkpoint): each listed all-neural eval spec is also played (a) current attackers vs the reference checkpoint's defenders + keeper ('new_attack_vs_ref_defence') and (b) the reference's attackers vs the current defence ('ref_attack_vs_new_defence'), same seeds as the plain spec. Self-play keeps the plain all-neural numbers flat when both sides improve; these move: a better attack scores more than the plain spec vs an old defence, a better defence concedes less to an old attack. checkpoint null = off. Set it to the run's starting checkpoint (e.g. checkpoints/phase2_run107/cycle3.pt) to measure progress since the start.",
     "_comment_neural_snapshot": "Neural-vs-neural self-eval (PPOTrainer._maybe_run_neural_snapshot_eval): every neural_snapshot_eval_every_n_rollouts rollouts, compare the CURRENT live policy against the checkpoint saved neural_snapshot_lookbacks[i] rollouts ago, for EVERY entry in that list, plus 'original' (this run's checkpoint1.pt) -- on the same eval_seeds/eval_repeats_per_seed budget as the vs-rules/vs-immobile evals above. Reads the checkpoint FILES _save_checkpoint() already writes every rollout (checkpoint_dir/checkpoint{N}.pt) rather than keeping a separate in-memory snapshot -- no extra memory cost, and an INTEGER entry ('K rollouts back') is just checkpoint{current_count-K}.pt. A FLOAT entry (e.g. 0.5) instead names a FRACTION of the run's checkpoint count so far (see _resolve_snapshot_lookback): 0.5 always compares against the checkpoint sitting at the run's current halfway point, a target that moves forward as current_count grows, unlike a fixed lookback -- useful for a 'how far have I come since the middle of this run' signal that stays meaningful at any run length, instead of one particular fixed distance becoming irrelevant once the run is much longer than it. The label keeps the configured fraction ('0.5_back'), not the drifting checkpoint number, so it groups consistently in logs/graphs. Requires checkpoint_dir to be set (train.py always sets one); a lookback with not-yet-enough history is silently skipped until enough checkpoints accumulate. neural_snapshot_eval_every_n_rollouts=0 disables the whole feature (no extra eval run, zero added cost). This is the ONLY way to get a genuinely paired 'did the policy actually improve' signal, since PPO's own noisy training rollouts mix real improvement with random episode-mix variance -- comparing against fixed past selves on fixed seeds isolates the former."

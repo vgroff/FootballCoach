@@ -539,6 +539,11 @@ class PPOTrainer(PPOUpdateMixin, PPGMixin, PretrainingMixin, ActionSamplingMixin
         # checkpoint in phase2_run104), all on the persistent eval pool.
         self._role_eval_every_n: int = max(1, int(eval_cfg.get("role_eval_every_n_rollouts", 1)))
         self._role_eval_rollouts: int = 0
+        # eval.role_eval_every_n_by_spec: {spec name: n}, that spec every n
+        # rollouts (unlisted specs: every rollout the role evals run).
+        self._role_eval_every_n_by_spec: dict = {
+            str(k): max(1, int(v)) for k, v in (eval_cfg.get("role_eval_every_n_by_spec") or {}).items()
+            if not str(k).startswith("_")}
         # eval.cross_checkpoint_eval (off unless "checkpoint" is set): each
         # listed role-phase eval spec is also played current attackers vs the
         # reference checkpoint's defence, and the reverse (_eval_cross_checkpoint).

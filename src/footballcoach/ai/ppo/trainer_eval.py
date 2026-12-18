@@ -312,7 +312,13 @@ class TrainerEvalMixin:
             phase = PHASES_BY_ID[pid]
             if not phase.is_role_based:
                 continue
+            # eval.role_eval_every_n_by_spec: a spec listed there runs on the
+            # role-eval rounds 1, 1+n, ... only (counted in _run_rollout_evals).
+            _round = max(1, int(getattr(self, "_role_eval_rollouts", 0)))
+            _every = getattr(self, "_role_eval_every_n_by_spec", None) or {}
             for spec in rpe.specs_to_evaluate(phase):
+                if (_round - 1) % max(1, int(_every.get(spec["name"], 1))) != 0:
+                    continue
                 rules_only = rpe.is_rules_only(spec)
                 key = (phase.name, spec["name"])
                 result = self._role_eval_cache.get(key) if rules_only else None
