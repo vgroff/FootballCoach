@@ -210,3 +210,13 @@ phase mix 1:0.25 2:0.75; B 0.9, defender_2 0.9, defending keeper 0.9, own rules 
   (kick_dir analytic KL split 0.0000). The user wanted a reset, not a clamp. Stopped run109 at
   checkpoint 11 and started PPO run110 from it with --reset-dir-log-std: kick inits 3 / 6 deg,
   move_dir init pinned to its current value (no-op), bounds back to 8.006 / -5.0 (commit b4aa98e).
+  run110 checkpoints 1 -> 8: sideways 2.999 -> 3.007 deg, elevation 5.96 -> 5.92 deg (moving, slowly).
+
+### defender_2 field spawn -> PPO run111 (2026-12-18)
+- Box-only defender_2 cost ~14 points (run110: all_neural_2v2 54% vs two_defenders 40%; training
+  tiers 39% vs 26%). User: spawn him anywhere within 65 m of his goal, more useful for 3v3.
+- New scenario kwarg second_defender_field_prob (own seeded stream; box trials unchanged; test added).
+  Set to 0.5 for training AND evals (user's call: same mix), so two_defenders eval numbers from
+  run111 on are not comparable with earlier runs. Attackers start 18-40 m out, so many field spawns
+  are behind the ball (recovering runs).
+- PPO run111 from run110/checkpoint14 (step 4,547,540,638), 19:38, no spread reset (commit f21eee7).
