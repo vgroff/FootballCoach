@@ -124,5 +124,19 @@ iteration ~2000 episodes per specialist + baseline ~10 min.
 
 ## Status
 
-- 2026-12-18: plan written; code in progress on branch `specialists`. PPO run111 keeps running until
-  the specialists code is ready, then it is stopped (one training job at a time).
+- 2026-12-18: code on branch `specialists`, merged to master (src/footballcoach/ai/specialists/,
+  scripts/train_specialists.py, config "specialists", tests/ai_scenario/test_specialists.py, 15 pass).
+- Arms: shooter, passer, wildcard, plus `main_kick` (the main network forced to kick at the same moment
+  with its own kick heads: the kick-quality baseline) and `main` (left alone). The fair kick comparison
+  is specialist vs main_kick: left alone the main network scored ~40-46% from the takeover states,
+  forced to kick at a random moment of possession ~16-18% (so WHEN to kick matters a lot; that stays
+  with the gate).
+- First multi-process test: the value loss through the shared trunk dominated the gradient (norm
+  100-170) and moved the kick heads (KL 0.1-0.17 within 2-4 minibatches). Fix: value and outcome-value
+  are small MLPs on the DETACHED trunk (own lr 1e-3); trunk lr 1e-4 -> 3e-5. After: KL 0.005-0.09.
+  Two paired-eval mismatches came from unseeded global python / numpy rngs; seeded, 0 mismatches / 87.
+- Throughput: ~14 episodes / s with 12 workers; an iteration (5300 episodes) ~6-7 min.
+- PPO run111 stopped at checkpoint 16 (step ~4,555.6M) for this. Specialists run 1 launched 22:03 from
+  run111/checkpoint16 (frozen), 400 iterations max, checkpoints/specialists_run1.
+- Watch: the passer's own reward is very sparse (goal after the teammate touched, ~1-2% of episodes).
+  If it does not move, a small teammate-reception bonus is the obvious knob (not applied; user's call).
