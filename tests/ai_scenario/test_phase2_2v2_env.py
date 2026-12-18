@@ -80,6 +80,29 @@ def test_the_attacking_keeper_never_changes_the_rest_of_the_seed():
     assert 75 <= present <= 125   # 100 expected; binomial sd ~7
 
 
+def test_the_second_defender_field_spawn():
+    """second_defender_field_prob: that share of defender_2 trials start him
+    anywhere within 65 m of his goal line (full width less 2 m); the rest are
+    exactly the box trials of the same seed, and nobody else moves."""
+    field = 0
+    for seed in range(200):
+        kw = dict(seed=seed, second_attacker_prob=1.0, second_defender_prob=1.0, **VARIETY)
+        box = build_1v2_scenario(**kw)
+        mix = build_1v2_scenario(**kw, second_defender_field_prob=0.5)
+        assert [_fingerprint(p) for p in mix.players if p.player_id != "defender_2"] == \
+               [_fingerprint(p) for p in box.players if p.player_id != "defender_2"]
+        assert mix.rng.getstate() == box.rng.getstate()
+        d_box, d_mix = box.player_by_id_or_none("defender_2"), mix.player_by_id_or_none("defender_2")
+        if _fingerprint(d_mix) == _fingerprint(d_box):
+            continue
+        field += 1
+        half, hw = mix.pitch.half_length, mix.pitch.half_width
+        assert half - 65.0 <= d_mix.position.x <= half - 1.0 and abs(d_mix.position.y) <= hw - 2.0
+        others = [p for p in mix.players if p is not d_mix]
+        assert all(d_mix.position.xy().distance_to(p.position.xy()) > 1.1 for p in others)
+    assert 75 <= field <= 125   # 100 expected (a field spot landing back in the box is ~never exact)
+
+
 def test_the_second_defender_never_changes_the_rest_of_the_seed():
     """agent_plans/phase3_3v3_plan.md step 2: defender_2 comes from his own
     stream, appended last, in the defended box, clear of everyone; passive =

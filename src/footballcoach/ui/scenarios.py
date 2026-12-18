@@ -950,6 +950,9 @@ def build_1v2_scenario(
     second_defender_only_with_second_attacker: bool = True,
     second_defender_box_depth_m: float = 16.5,
     second_defender_box_half_width_m: float = 20.16,
+    second_defender_field_prob: float = 0.0,
+    second_defender_field_max_dist_m: float = 65.0,
+    second_defender_field_margin_m: float = 2.0,
 ) -> Match:
     """1v2: elite attacker vs. average defender + GK.
 
@@ -968,6 +971,14 @@ def build_1v2_scenario(
     ``second_defender_only_with_second_attacker`` (default True): he is only
     ever there when attacker_2 is (no lone attacker against two defenders and
     a keeper); his presence draw is still made, so the stream is the same.
+    ``second_defender_field_prob`` (default 0.0 = always the box): chance he
+    instead starts anywhere on the pitch within
+    ``second_defender_field_max_dist_m`` of his own goal line (x uniform over
+    that depth, y uniform over the full width less
+    ``second_defender_field_margin_m``), so often behind the ball and having
+    to recover -- closer to 3v3 play. The box/field draw comes from its own
+    stream, so at 0.0 every trial is exactly as before. Offside is unaffected:
+    an extra opponent anywhere can only make B more onside.
 
     ``attacking_keeper_prob`` (agent_plans/phase3_3v3_plan.md step 1): chance
     the trial also has the ATTACKING side's goalkeeper ``keeper_att``
@@ -1132,10 +1143,21 @@ def build_1v2_scenario(
         d2_rng = random.Random(f"{seed}-1v2-defender_2") if seed is not None else random.Random()
         if d2_rng.random() < second_defender_prob and (has_second or not second_defender_only_with_second_attacker):
             others =[attacker, defender] + ([gk] if with_keeper else []) + support
+            d2_field = False
+            if second_defender_field_prob > 0.0:
+                d2_spawn_rng = random.Random(f"{seed}-1v2-defender_2-spawn") if seed is not None else random.Random()
+                d2_field = d2_spawn_rng.random() < second_defender_field_prob
+            if d2_field:
+                d2_depth = min(float(second_defender_field_max_dist_m), 2.0 * pitch.half_length - 1.0)
+                d2_x_range = (pitch.half_length - d2_depth, pitch.half_length - 1.0)
+                d2_hw = pitch.half_width - float(second_defender_field_margin_m)
+            else:
+                d2_x_range = (pitch.half_length - second_defender_box_depth_m, pitch.half_length - 1.0)
+                d2_hw = second_defender_box_half_width_m
             for _r in range(50):
                 d2_start = Vector3(
-                    d2_rng.uniform(pitch.half_length - second_defender_box_depth_m, pitch.half_length - 1.0),
-                    d2_rng.uniform(-second_defender_box_half_width_m, second_defender_box_half_width_m), 0)
+                    d2_rng.uniform(*d2_x_range),
+                    d2_rng.uniform(-d2_hw, d2_hw), 0)
                 if all(math.hypot(d2_start.x - p.position.x, d2_start.y - p.position.y) > min_gap for p in others):
                     break
             d2_tiers = (attribute_tiers or {}).get("defender_2") or (attribute_tiers or {}).get("defender")
