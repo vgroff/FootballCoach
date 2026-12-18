@@ -127,3 +127,25 @@ Refit run103: run101 cycle6 into itself, gates capped at 1e-3, 4 cycles (KL to t
 training: 0.011). Then PPO run104 from run103 cycle4 with the penalty on and a heavier 3v3 mix (user):
 phase mix 1:0.25 2:0.75; B 0.9, defender_2 0.9, defending keeper 0.9, own rules keeper 0.75 -> defender_2 in
 ~61% of episodes, A+B vs two defenders + keeper ~55%, all six players ~41%.
+
+## 2026-12-18: refit run107 -> PPO run104 -> run108 (live), eval changes
+
+- Refit run103 ran out of RAM (aggregate_cycles 2 stacked 1.9M rows; another project's runaway node
+  process took 72 GB at the same time). Re-done as run107 from run103/cycle1: no row aggregation,
+  400k rows, batch 8000, 10 epochs, gate penalty 0.01 for the refit only; ~3.5 min per cycle.
+  run107/cycle3: play unchanged (2v2 hard 46% / training 60% / 3v3 hard 28%), gate logits past
+  +-12 down from ~30% of rows to <1% (pooled 2v2 hard); 30-40% still sit just past +-7.
+- PPO run104 from run107/cycle3 (gate penalty back to 1e-3; mix B 0.9, defender_2 0.9, defending
+  keeper 0.9, own rules keeper 0.75; phase mix 1:0.25 2:0.75). Stopped at checkpoint 7 to change evals.
+- Evals were ~79% of wall time (10.7 of 13.5 min per checkpoint). New opt-in eval keys:
+  eval.role_eval_every_n_rollouts, eval.role_eval_every_n_by_spec (all-neural self-play specs every
+  5th rollout), eval.cross_checkpoint_eval (current attack vs a reference checkpoint's defence and
+  the reverse; reference phase2_run107/cycle3.pt), phase-1 snapshot evals every 10th.
+  Checkpoints now ~5.5 min (light) / ~16 min (full evals every 5th).
+- PPO run108 from run104/checkpoint7 (launched 2026-12-18 12:22, log in the session scratchpad
+  ppo108.log). User: let it do ~100M steps (to step ~4,620.5M, ~25 h) and then evaluate.
+  At checkpoint 11: fixed evals flat (attackers_vs_rules_2v2 69-71%), gates still falling,
+  B-first 84%. Cross-checkpoint on all_neural_own_keeper_2v2: plain 41.1%, current attack vs old
+  defence 45.9%, old attack vs current defence 47.0% -- possible self-play co-adaptation (each side
+  tuned to the current opponent), ~1.5-1.8 SE, first reading; watch it. Missing piece: an
+  old-vs-old baseline on the same seeds (compute once, cache) at the next restart.
