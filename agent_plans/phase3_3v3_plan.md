@@ -205,3 +205,8 @@ phase mix 1:0.25 2:0.75; B 0.9, defender_2 0.9, defending keeper 0.9, own rules 
 - ent_move_dir_weight 4 -> 3 (move spread ~5 deg and widening; user: slightly less pressure).
 - PPO run109 launched 16:17 from run108/checkpoint29 (step 4,535,022,410) with all of the above
   (commit e31b07f). Plan: run to ~100M steps past run108's start (~4,620M), then a full evaluation.
+- CORRECTION (17:48): the run109 "floors" were hard clamps in forward() with the raw parameters
+  still at 2.26 deg / 3.98 deg, so their gradient was zero and the spread was frozen at 3 / 6 deg
+  (kick_dir analytic KL split 0.0000). The user wanted a reset, not a clamp. Stopped run109 at
+  checkpoint 11 and started PPO run110 from it with --reset-dir-log-std: kick inits 3 / 6 deg,
+  move_dir init pinned to its current value (no-op), bounds back to 8.006 / -5.0 (commit b4aa98e).
