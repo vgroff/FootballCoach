@@ -93,10 +93,12 @@ def specs_to_evaluate(phase: CurriculumPhase) -> list[dict]:
 
 
 def run_role_phase_eval(phase: CurriculumPhase, spec: dict, sample_action_fn, seeds=None,
-                        repeats_per_seed=None) -> RolePhaseEvalResult:
+                        repeats_per_seed=None, sample_action_fn_by_role=None) -> RolePhaseEvalResult:
     """Run ``spec`` of ``phase`` in this process over ``seeds`` x
     ``repeats_per_seed`` (see ``_resolve`` for the defaults), stochastic
-    sampling like the phase-1 evals."""
+    sampling like the phase-1 evals. ``sample_action_fn_by_role`` (role ->
+    fn) plays those roles' neural players with another network, e.g. an
+    earlier checkpoint (cross-checkpoint evals)."""
     from footballcoach.ai.curriculum.envs import build_role_env
     from footballcoach.ai.eval.seeded_eval import run_seeded_evaluation
 
@@ -115,6 +117,7 @@ def run_role_phase_eval(phase: CurriculumPhase, spec: dict, sample_action_fn, se
     def _factory(seed: int, _swap: bool):
         env = build_role_env(phase, controller_weights=weights)
         env.controller_overrides = controllers
+        env.sample_action_fn_by_role = dict(sample_action_fn_by_role or {})
         env.scenario_kwargs = {**env.scenario_kwargs, **dict(spec.get("scenario_kwargs") or {}), "seed": seed}
         last_env["env"] = env
         return env
@@ -138,13 +141,15 @@ def merge_role_results(results: list[RolePhaseEvalResult]) -> RolePhaseEvalResul
 
 
 def run_role_phase_eval_on_workers(workers, phase: CurriculumPhase, spec: dict, seeds=None,
-                                   repeats_per_seed=None) -> RolePhaseEvalResult:
+                                   repeats_per_seed=None, ref_roles=None) -> RolePhaseEvalResult:
     """``run_role_phase_eval`` spread over a persistent eval worker pool
     (ai/eval/eval_worker.py) whose weights the caller has already set. Seeds
-    are dealt round-robin; each worker runs every repeat of its own seeds."""
+    are dealt round-robin; each worker runs every repeat of its own seeds.
+    ``ref_roles``: roles played by the workers' reference network (pushed
+    with ``set_ref_weights``) instead of the current one."""
     seeds, repeats_per_seed = _resolve(phase, seeds, repeats_per_seed)
     chunks = [c for c in (seeds[i::len(workers)] for i in range(len(workers))) if c]
     active = workers[:len(chunks)]
     for w, chunk in zip(active, chunks):
-        w.role_eval(phase.phase_id, spec, chunk, repeats_per_seed)
+        w.role_eval(phase.phase_id, spec, chunk, repeats_per_seed, ref_roles=ref_roles)
     return merge_role_results([w.recv_result() for w in active])

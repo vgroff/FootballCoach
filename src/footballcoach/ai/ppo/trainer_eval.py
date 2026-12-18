@@ -328,6 +328,73 @@ class TrainerEvalMixin:
                     if rules_only:
                         self._role_eval_cache[key] = result
                 log.info(f"  [eval {phase.name}/{spec['name']}] step={self._total_steps:,}  {result.summary()}")
+            self._eval_cross_checkpoint(phase, workers)
+
+    def _eval_cross_checkpoint(self, phase, workers) -> None:
+        """eval.cross_checkpoint_eval: {"checkpoint": path, "specs": [names],
+        "every_n_rollouts": n}. Each named all-neural eval spec of ``phase`` is
+        played twice more on its usual seeds: the current attackers against
+        the reference checkpoint's defenders and keeper
+        (``new_attack_vs_ref_defence``), and the reference attackers against
+        the current defence (``ref_attack_vs_new_defence``). In self-play the
+        plain all-neural numbers stay flat when both sides improve; these do
+        not: a better attack scores more than the plain spec against an old
+        defence, a better defence concedes less to an old attack. Off when
+        "checkpoint" is unset."""
+        cfg = getattr(self, "_cross_ckpt_cfg", None) or {}
+        path = cfg.get("checkpoint")
+        if not path or self._cross_ckpt_ref is False:
+            return
+        self._cross_ckpt_rollouts += 1
+        if (self._cross_ckpt_rollouts - 1) % max(1, int(cfg.get("every_n_rollouts", 1))) != 0:
+            return
+        from pathlib import Path
+        from footballcoach.ai.eval import role_phase_eval as rpe
+        if self._cross_ckpt_ref is None:
+            try:
+                self._cross_ckpt_ref = self._load_snapshot_dict_from_checkpoint(Path(path))
+            except Exception as _e:
+                log.warning(f"  [eval cross-checkpoint] failed to load {path}: {_e}; disabled for this run")
+                self._cross_ckpt_ref = False
+                return
+        ref = self._cross_ckpt_ref
+        specs = {s["name"]: s for s in rpe.specs_to_evaluate(phase)}
+        attack = {"attacker"}
+        defence = set(phase.roles.values()) - attack
+        if workers is not None:
+            try:
+                _d, _e, _v = self._cpu_state_dicts()
+                for w in workers:
+                    w.set_weights(_d, _e, _v)
+                    if id(w) not in self._cross_ckpt_workers_set:
+                        w.set_ref_weights(ref["decision"], ref["execution"], ref["value"])
+                        self._cross_ckpt_workers_set.add(id(w))
+            except Exception as _e:
+                log.warning(f"  [eval cross-checkpoint] pushing weights to the eval workers failed: {_e}")
+                return
+        for name in cfg.get("specs") or []:
+            spec = specs.get(name)
+            if spec is None:
+                continue  # another phase's spec, or one this run does not evaluate
+            if any(c != "neural" for c in spec["controllers"].values()):
+                log.warning(f"  [eval {phase.name}/{name}] cross-checkpoint needs an all-neural spec; skipped")
+                continue
+            for label, ref_roles in (("new_attack_vs_ref_defence", defence), ("ref_attack_vs_new_defence", attack)):
+                try:
+                    if workers is not None:
+                        result = rpe.run_role_phase_eval_on_workers(workers, phase, spec, ref_roles=sorted(ref_roles))
+                    else:
+                        if self._cross_ckpt_ref_trainer is None:
+                            self._cross_ckpt_ref_trainer = rebuild_inference_trainer(
+                                ref["decision"], ref["execution"], self.separate_value_net, ref["value"])
+                        fn = self._cross_ckpt_ref_trainer._sample_action
+                        result = rpe.run_role_phase_eval(phase, spec, self._sample_action,
+                                                         sample_action_fn_by_role={r: fn for r in ref_roles})
+                except Exception as _e:
+                    log.warning(f"  [eval {phase.name}/{name}:{label}] failed: {_e}")
+                    continue
+                log.info(f"  [eval {phase.name}/{name}:{label}] step={self._total_steps:,}  "
+                         f"ref={path} (step {ref['step']:,})  {result.summary()}")
 
     def _eval_vs_immobile(self, max_episode_s: float) -> None:
         """Seeded eval vs a standing-still opponent -- see _eval_vs_rules()."""

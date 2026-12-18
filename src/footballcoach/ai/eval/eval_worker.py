@@ -44,6 +44,7 @@ def _eval_worker_main(conn, separate_value_net: bool, worker_torch_threads: int 
     torch.set_num_threads(max(1, worker_torch_threads))
 
     trainer = None  # rebuilt on the first set_weights message
+    ref_trainer = None  # cross-checkpoint evals' reference network (set_ref_weights)
     while True:
         msg = conn.recv()
         cmd = msg["cmd"]
@@ -51,6 +52,11 @@ def _eval_worker_main(conn, separate_value_net: bool, worker_torch_threads: int 
             return
         elif cmd == "set_weights":
             trainer = rebuild_inference_trainer(
+                msg["decision_net"], msg["execution_net"], separate_value_net, msg["value_net"],
+            )
+            conn.send({"ok": True})
+        elif cmd == "set_ref_weights":
+            ref_trainer = rebuild_inference_trainer(
                 msg["decision_net"], msg["execution_net"], separate_value_net, msg["value_net"],
             )
             conn.send({"ok": True})
@@ -80,10 +86,13 @@ def _eval_worker_main(conn, separate_value_net: bool, worker_torch_threads: int 
             # rules-only spec needs no weights.
             from footballcoach.ai.curriculum.phases import PHASES_BY_ID
             from footballcoach.ai.eval.role_phase_eval import run_role_phase_eval
+            ref_roles = msg.get("ref_roles") or []
+            assert not ref_roles or ref_trainer is not None, "ref_roles eval before any set_ref_weights"
             conn.send(run_role_phase_eval(
                 PHASES_BY_ID[msg["phase_id"]], msg["spec"],
                 trainer._sample_action if trainer is not None else None,
                 seeds=msg["seeds"], repeats_per_seed=msg["repeats_per_seed"],
+                sample_action_fn_by_role={r: ref_trainer._sample_action for r in ref_roles},
             ))
         else:
             raise ValueError(f"unknown eval worker command: {cmd!r}")
@@ -126,11 +135,21 @@ class EvalWorkerHandle:
             "envs_per_process": envs_per_process,
         })
 
-    def role_eval(self, phase_id: int, spec: dict, seed_chunk: list[int], repeats_per_seed: int) -> None:
+    def role_eval(self, phase_id: int, spec: dict, seed_chunk: list[int], repeats_per_seed: int,
+                  ref_roles=None) -> None:
         """Fire-and-forget, like eval(): one role-based phase eval spec over
-        this worker's seeds (ai/eval/role_phase_eval.py)."""
+        this worker's seeds (ai/eval/role_phase_eval.py). ``ref_roles`` play
+        with the reference network from ``set_ref_weights``."""
         self.conn.send({"cmd": "role_eval", "phase_id": phase_id, "spec": spec,
-                        "seeds": seed_chunk, "repeats_per_seed": repeats_per_seed})
+                        "seeds": seed_chunk, "repeats_per_seed": repeats_per_seed,
+                        "ref_roles": list(ref_roles or [])})
+
+    def set_ref_weights(self, decision_state: dict, execution_state: dict, value_state: Optional[dict]) -> None:
+        """The reference network for cross-checkpoint role evals (blocks
+        until the worker has rebuilt it)."""
+        self.conn.send({"cmd": "set_ref_weights", "decision_net": decision_state,
+                        "execution_net": execution_state, "value_net": value_state})
+        self.conn.recv()
 
     def recv_result(self):
         return self.conn.recv()

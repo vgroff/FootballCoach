@@ -135,6 +135,10 @@ class RoleScenarioEnv(ScenarioEnv):
         # "attacker_2") pins that one player and wins over his role's pin.
         # Players not pinned either way are still rolled.
         self.controller_overrides: dict[str, str] = {}
+        # Evals only (cross-checkpoint play, ai/eval/role_phase_eval.py): role
+        # -> sample_action_fn for that role's neural players instead of
+        # self.sample_action_fn. Empty = everyone on self.sample_action_fn.
+        self.sample_action_fn_by_role: dict = {}
         # Training needs a neural trainee in every episode (the batched rollout
         # worker batches the trainee's decisions). When set, rolls with no
         # neural player are redrawn, i.e. controllers follow the configured
@@ -283,7 +287,7 @@ class RoleScenarioEnv(ScenarioEnv):
             else:
                 label_fn = self.bc_label_fn if pid == self.trainee_player_id else None
             player.ai = NeuralPlayerAI(
-                self.sample_action_fn,
+                self.sample_action_fn_by_role.get(self.roles[pid], self.sample_action_fn),
                 decision_interval_ticks=self._ticks_per_decision,
                 max_episode_s=self.max_episode_s,
                 ema_smoothed=ema.smoothed,

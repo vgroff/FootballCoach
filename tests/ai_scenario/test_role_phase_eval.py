@@ -232,3 +232,60 @@ def test_the_persistent_pool_gives_the_in_process_result(trainer):
     assert pooled.outcomes == [o for s in order for o in by_seed[s]]
     assert sorted(pooled.rewards) == sorted(local.rewards)
     assert len(neural.outcomes) == 6 and "attacker=neural" in neural.episode_tag
+
+
+# --- cross-checkpoint evals (eval.cross_checkpoint_eval) ---------------------
+
+def test_sample_action_fn_by_role_routes_each_roles_players():
+    """The env plays a role's neural players with that role's network; every
+    other neural player (both attackers here) stays on the env's own."""
+    def cur(*a, **k):
+        raise AssertionError("not called in reset")
+
+    def ref(*a, **k):
+        raise AssertionError("not called in reset")
+    spec = SPECS["all_neural_two_defenders_2v2"]
+    env = build_role_env(PHASE2, controller_weights={r: {"neural": 1} for r in set(PHASE2.roles.values())})
+    env.controller_overrides = dict(spec["controllers"])
+    env.sample_action_fn_by_role = {"defender": ref, "goalkeeper": ref}
+    env.sample_action_fn = cur
+    env.scenario_kwargs = {**env.scenario_kwargs, **spec["scenario_kwargs"], "seed": 5}
+    env.reset()
+    match = env._loop.match
+    fns = {pid: match.player_by_id(pid).ai.sample_action_fn for pid in env.episode_roles}
+    assert set(env.episode_roles) == {"attacker", "attacker_2", "defender", "defender_2", "keeper"}
+    assert {pid for pid, fn in fns.items() if fn is ref} == {"defender", "defender_2", "keeper"}
+    assert {pid for pid, fn in fns.items() if fn is cur} == {"attacker", "attacker_2"}
+
+
+def test_cross_checkpoint_eval_plays_each_side_against_the_reference(trainer, monkeypatch, caplog, tmp_path):
+    """Two extra lines per listed spec: current attack vs the reference's
+    defence and keeper, and the reverse; the reference network is a real
+    second network, not the live one. Off without a checkpoint."""
+    ckpt = tmp_path / "ref.pt"
+    torch.save({"step": 123, "decision_net": trainer.decision_net.state_dict(),
+                "execution_net": trainer.execution_net.state_dict()}, ckpt)
+    seen = []
+
+    def _record(phase, spec, fn, seeds=None, repeats_per_seed=None, sample_action_fn_by_role=None):
+        by_role = dict(sample_action_fn_by_role or {})
+        seen.append((spec["name"], sorted(by_role)))
+        assert fn == trainer._sample_action
+        assert all(f != trainer._sample_action for f in by_role.values())
+        return rpe.RolePhaseEvalResult(phase_name=phase.name, spec_name=spec["name"],
+                                       episode_tag="tag", outcomes=["goal"], rewards=[4.0])
+    monkeypatch.setattr(rpe, "run_role_phase_eval", _record)
+    trainer._cross_ckpt_cfg = {}
+    trainer._eval_cross_checkpoint(PHASE2, None)
+    assert seen == []
+    trainer._cross_ckpt_cfg = {"checkpoint": str(ckpt), "specs": ["all_neural_2v2", "attacker_vs_rules", "nope"]}
+    trainer._cross_ckpt_ref = None
+    try:
+        with caplog.at_level(logging.INFO, logger="footballcoach"):
+            trainer._eval_cross_checkpoint(PHASE2, None)
+    finally:
+        trainer._cross_ckpt_cfg, trainer._cross_ckpt_ref, trainer._cross_ckpt_ref_trainer = {}, None, None
+    assert seen == [("all_neural_2v2", ["defender", "goalkeeper"]), ("all_neural_2v2", ["attacker"])]
+    assert "[eval phase2_1v2/all_neural_2v2:new_attack_vs_ref_defence]" in caplog.text
+    assert "[eval phase2_1v2/all_neural_2v2:ref_attack_vs_new_defence]" in caplog.text
+    assert "attacker_vs_rules] cross-checkpoint needs an all-neural spec" in caplog.text

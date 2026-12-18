@@ -534,6 +534,14 @@ class PPOTrainer(PPOUpdateMixin, PPGMixin, PretrainingMixin, ActionSamplingMixin
         self.true_time_input_ready: bool = True
         # (phase name, eval spec name) -> cached result of a rules-only role-phase eval.
         self._role_eval_cache: dict = {}
+        # eval.cross_checkpoint_eval (off unless "checkpoint" is set): each
+        # listed role-phase eval spec is also played current attackers vs the
+        # reference checkpoint's defence, and the reverse (_eval_cross_checkpoint).
+        self._cross_ckpt_cfg: dict = dict(eval_cfg.get("cross_checkpoint_eval") or {})
+        self._cross_ckpt_ref = None         # loaded snapshot dict, False after a failed load
+        self._cross_ckpt_ref_trainer = None  # in-process fallback's reference network
+        self._cross_ckpt_workers_set: set = set()  # id() of eval workers holding the reference
+        self._cross_ckpt_rollouts = 0
         # Opt-in, only meaningful alongside batched_rollout=True: also
         # batches every secondary/opponent neural player's decision (e.g.
         # phase 1's self-play "neural remainder" opponent -- see
