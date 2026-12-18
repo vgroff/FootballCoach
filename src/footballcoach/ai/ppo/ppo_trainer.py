@@ -534,6 +534,11 @@ class PPOTrainer(PPOUpdateMixin, PPGMixin, PretrainingMixin, ActionSamplingMixin
         self.true_time_input_ready: bool = True
         # (phase name, eval spec name) -> cached result of a rules-only role-phase eval.
         self._role_eval_cache: dict = {}
+        # eval.role_eval_every_n_rollouts (default 1 = every rollout): they
+        # are most of a phase-2 run's wall time (~8 of ~13.5 min per
+        # checkpoint in phase2_run104), all on the persistent eval pool.
+        self._role_eval_every_n: int = max(1, int(eval_cfg.get("role_eval_every_n_rollouts", 1)))
+        self._role_eval_rollouts: int = 0
         # eval.cross_checkpoint_eval (off unless "checkpoint" is set): each
         # listed role-phase eval spec is also played current attackers vs the
         # reference checkpoint's defence, and the reverse (_eval_cross_checkpoint).

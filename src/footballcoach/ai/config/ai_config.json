@@ -117,6 +117,8 @@
       1,
       0.5
     ],
+    "role_eval_every_n_rollouts": 1,
+    "_comment_role_eval_every_n_rollouts_20261218": "Role-phase (phase 2) evals on rollouts 1, 1+n, 1+2n, ... (PPOTrainer._run_rollout_evals). 1 = every rollout, as before. Measured on phase2_run104 checkpoint 6->7: evals 10.7 of 13.5 min (role evals 8.2 min: 19 specs x 460 episodes, the six all-neural 2v2/3v3 ones 5.6 min; phase-1 snapshot comparisons 2.1 min every 2nd rollout), training 2.8 min. They run strictly between rollouts, so they are pure overhead.",
     "cross_checkpoint_eval": {
       "checkpoint": null,
       "specs": ["all_neural_2v2", "all_neural_own_keeper_2v2"],

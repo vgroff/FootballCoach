@@ -289,7 +289,12 @@ class TrainerEvalMixin:
                 self._eval_vs_rules(max_episode_s)
             self._maybe_run_neural_snapshot_eval(max_episode_s)
         if self.rollout_eval_trials > 0:
-            self._eval_role_phases()
+            # eval.role_eval_every_n_rollouts: the role-phase evals (and the
+            # cross-checkpoint ones inside them) on rollouts 1, 1+n, 1+2n, ...
+            n = max(1, int(getattr(self, "_role_eval_every_n", 1)))
+            self._role_eval_rollouts = getattr(self, "_role_eval_rollouts", 0) + 1
+            if (self._role_eval_rollouts - 1) % n == 0:
+                self._eval_role_phases()
 
     def _eval_role_phases(self) -> None:
         """Seeded evals of every role-based phase this run trains, one log line

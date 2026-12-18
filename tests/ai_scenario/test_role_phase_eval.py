@@ -289,3 +289,25 @@ def test_cross_checkpoint_eval_plays_each_side_against_the_reference(trainer, mo
     assert "[eval phase2_1v2/all_neural_2v2:new_attack_vs_ref_defence]" in caplog.text
     assert "[eval phase2_1v2/all_neural_2v2:ref_attack_vs_new_defence]" in caplog.text
     assert "attacker_vs_rules] cross-checkpoint needs an all-neural spec" in caplog.text
+
+
+def test_role_evals_run_every_n_rollouts(trainer, monkeypatch):
+    """eval.role_eval_every_n_rollouts: rollouts 1, 1+n, ... (default every one)."""
+    calls = []
+    monkeypatch.setattr(trainer, "_eval_role_phases", lambda: calls.append(trainer._role_eval_rollouts))
+    monkeypatch.setattr(trainer, "_eval_vs_rules", lambda s: None)
+    monkeypatch.setattr(trainer, "_maybe_run_neural_snapshot_eval", lambda s: None)
+    monkeypatch.setattr(trainer, "rollout_eval_trials", 1)
+    trainer.phase_mix, trainer._role_eval_rollouts = {1: 1.0, 2: 3.0}, 0
+    try:
+        trainer._role_eval_every_n = 3
+        for _ in range(7):
+            trainer._run_rollout_evals(15.0)
+        assert calls == [1, 4, 7]
+        calls.clear()
+        trainer._role_eval_every_n, trainer._role_eval_rollouts = 1, 0
+        for _ in range(3):
+            trainer._run_rollout_evals(15.0)
+        assert calls == [1, 2, 3]
+    finally:
+        trainer.phase_mix, trainer._role_eval_every_n, trainer._role_eval_rollouts = None, 1, 0
