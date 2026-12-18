@@ -111,6 +111,7 @@ def test_specialist_kick_is_forced_and_log_probs_agree(setup):
             ev = pols[arm].evaluate(batch)
         assert float(ev["log_prob"][0]) == pytest.approx(a["log_prob"], abs=1e-4)
         assert float(ev["value"][0]) == pytest.approx(a["value"], abs=1e-5)
+        assert float(ev["outcome_value"][0]) == pytest.approx(a["outcome_value"], abs=1e-5)
 
 
 def test_main_net_is_untouched_by_a_specialist_update(setup):
@@ -145,3 +146,21 @@ def test_paired_eval_reaches_the_same_takeover_state_for_every_arm(setup):
     assert es["all_arms_2att"]["seeds"] >= 1
     summ = arm_summary([dict(r, reward=0.0, shooter_reward=0.0, kicked=True) for r in rows])
     assert set(summ) <= set(ARMS)
+
+
+def test_value_heads_do_not_train_the_trunk(setup):
+    """The value / outcome-value losses reach only their own heads (they read
+    the trunk detached), so the kick distribution is moved by the policy
+    loss alone."""
+    trainer, pols, cfg = setup
+    rec = _play(trainer, pols, cfg, "shooter", seed=31)
+    pol = pols["shooter"]
+    batch = {"kicker_obs": {k: torch.as_tensor(v[None]) for k, v in rec["kicker_obs"].items()},
+             "kick_dir_raw": torch.as_tensor(rec["action"]["kick_dir_raw"][None]),
+             "kick_power_raw": torch.as_tensor(rec["action"]["kick_power_raw"]).reshape(1, -1),
+             "kick_spin_raw": torch.as_tensor(rec["action"]["kick_spin_raw"][None])}
+    ev = pol.evaluate(batch)
+    pol.ex.zero_grad(set_to_none=True)
+    (ev["value"].sum() + ev["outcome_value"].sum()).backward()
+    assert all(p.grad is None or float(p.grad.abs().sum()) == 0.0 for p in pol.ex.parameters())
+    assert any(p.grad is not None for p in pol.extras.value.parameters())

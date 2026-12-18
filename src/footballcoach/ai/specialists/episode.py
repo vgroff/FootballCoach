@@ -125,6 +125,10 @@ def run_episode(env, main_sample_fn: Callable, policies: dict, choose_arm: Calla
     env.sample_action_fn = main_sample_fn
     if seed is not None:
         torch.manual_seed(seed)
+        # Rules AIs and the engine may draw from the global python / numpy
+        # rngs: seed them too, or arms diverge before the takeover.
+        random.seed(seed)
+        np.random.seed(seed % (2 ** 32))
         env.rng.seed(seed)
     env.reset(seed=seed)
     match = env._loop.match

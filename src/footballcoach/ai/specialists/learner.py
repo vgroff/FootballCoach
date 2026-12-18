@@ -25,9 +25,15 @@ def stack_obs(obs_list: list) -> dict:
 
 
 def make_optimizer(policy, cfg: dict) -> torch.optim.Optimizer:
+    """Three groups: the policy network (lr), the value heads on the detached
+    trunk (value_lr; they start from zero), the global spreads (spread_lr)."""
     net, spread = policy.trainable_parameters()
+    value = list(policy.extras.value.parameters()) + list(policy.extras.outcome_value.parameters())
+    value_ids = {id(p) for p in value}
+    net = [p for p in net if id(p) not in value_ids]
     return torch.optim.Adam([
         {"params": net, "lr": float(cfg["lr"])},
+        {"params": value, "lr": float(cfg.get("value_lr", 1e-3))},
         {"params": spread, "lr": float(cfg["spread_lr"])},
     ], eps=float(cfg.get("adam_eps", 1e-5)))
 

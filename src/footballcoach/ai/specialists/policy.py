@@ -39,19 +39,33 @@ def log_std_z_for_deg(deg: float) -> float:
     return float(math.log(math.sin(math.radians(deg))))
 
 
-class SpecialistExtras(nn.Module):
-    """The specialist-only heads on the execution trunk's output."""
+def _value_mlp(trunk_hidden: int, hidden: int) -> nn.Sequential:
+    head = nn.Sequential(nn.Linear(trunk_hidden, hidden), nn.ReLU(), nn.Linear(hidden, 1))
+    nn.init.zeros_(head[2].weight)
+    nn.init.zeros_(head[2].bias)
+    return head
 
-    def __init__(self, trunk_hidden: int, run_duration_init_frac: float, run_duration_log_std: float):
+
+class SpecialistExtras(nn.Module):
+    """The specialist-only heads on the execution trunk's output ``h``.
+
+    ``value`` (the PPO baseline, on the specialist's own reward) and
+    ``outcome_value`` (the trial's actual attacker reward) read ``h.detach()``:
+    one-decision rewards are noisy, and in the first multi-process test
+    (2026-12-18) the value gradient through the shared trunk dominated the
+    clipped gradient (norm 100-170) and moved the kick heads (KL 0.1-0.17 in
+    2-4 minibatches). So only the policy trains the trunk."""
+
+    def __init__(self, trunk_hidden: int, run_duration_init_frac: float, run_duration_log_std: float,
+                 value_hidden: int = 128):
         super().__init__()
         self.run_duration = nn.Linear(trunk_hidden, 1)
-        self.outcome_value = nn.Linear(trunk_hidden, 1)
         nn.init.zeros_(self.run_duration.weight)
         frac = min(max(float(run_duration_init_frac), 1e-3), 1.0 - 1e-3)
         nn.init.constant_(self.run_duration.bias, math.log(frac / (1.0 - frac)))
-        nn.init.zeros_(self.outcome_value.weight)
-        nn.init.zeros_(self.outcome_value.bias)
         self.run_duration_log_std = nn.Parameter(torch.full((1,), float(run_duration_log_std)))
+        self.value = _value_mlp(trunk_hidden, value_hidden)
+        self.outcome_value = _value_mlp(trunk_hidden, value_hidden)
 
 
 class SpecialistPolicy:
@@ -175,7 +189,7 @@ class SpecialistPolicy:
             "kick_dir_raw": kdir_raw.squeeze(0).cpu().numpy().astype(np.float32),
             "kick_power_raw": kpow_raw.squeeze(0).cpu().numpy().astype(np.float32),
             "kick_spin_raw": kspin_raw.squeeze(0).cpu().numpy().astype(np.float32),
-            "value": float(e.value.reshape(-1)[0]),
+            "value": float(self.extras.value(h.detach()).reshape(-1)[0]),
             "outcome_value": float(self.extras.outcome_value(h.detach()).reshape(-1)[0]),
         }
         if self.has_run and runner_obs is not None:
@@ -215,7 +229,7 @@ class SpecialistPolicy:
         if not self.trainer._kick_spin_frozen:
             lp = lp + ks.log_prob(batch["kick_spin_raw"].to(dev)).sum(dim=-1)
             ent = ent + ks.entropy().sum(dim=-1)
-        value = e.value.reshape(-1)
+        value = self.extras.value(h.detach()).reshape(-1)
         outcome_value = self.extras.outcome_value(h.detach()).reshape(-1)
         if self.has_run:
             re, rh, _ = self._forward(batch["runner_obs"])
