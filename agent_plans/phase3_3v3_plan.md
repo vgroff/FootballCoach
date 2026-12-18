@@ -233,5 +233,14 @@ phase mix 1:0.25 2:0.75; B 0.9, defender_2 0.9, defending keeper 0.9, own rules 
      with defender_2 removed (as d2probe.py's GHOST mode), so it gives its 2v2 pass decisions. Risk:
      the teacher is blind to him and may pass into him; maybe only where he is far from the ball and
      the pass line.
+     User's refinement (2026-12-18): play the games through and only refit on the ones where the
+     teacher does better than the student. Sketch (untested): same seed, two arms -- attackers run by
+     the ghosted teacher vs by the student (defenders/keeper the same in both) -- and keep the
+     teacher's rows only from trials where its arm scores and the student's doesn't. The sim is
+     stochastic (kick error, tackles), so a single paired outcome is noisy: play each seed K times
+     per arm and keep seeds where the teacher's goal rate beats the student's by a margin (or weight
+     rows by the difference). Cheaper variant: compare per-decision with the student's value net
+     (keep teacher actions whose resulting state value beats the student's), but value R2 is only
+     ~0.75, so outcome filtering first.
   2. Extend PassModelExpert._pass beyond exactly 1 mate / 1 outfield opponent / 1 keeper (see "No
      pass labels with a second defender" above) and refit on expert labels. Also covers phase 3.
