@@ -1,0 +1,147 @@
+"""Kick specialists (agent_plans/kick_specialists_plan.md): reward
+classification, log-prob consistency between acting and the PPO update, the
+takeover in a real trial, paired evals, and one update step."""
+from __future__ import annotations
+
+import random
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+import torch
+
+from footballcoach.ai.config import load_ai_config
+from footballcoach.ai.curriculum.envs import build_role_env
+from footballcoach.ai.curriculum.phases import PHASE_2_1V2
+from footballcoach.ai.specialists import ARMS, RUN_ARMS, SPECIALISTS
+from footballcoach.ai.specialists.episode import EpisodeState, Takeover, Touch, passer_reward, run_episode, shooter_event
+from footballcoach.ai.specialists.learner import arm_summary, eval_summary, make_optimizer, ppo_update
+from footballcoach.ai.specialists.policy import specialists_from_trainer
+from footballcoach.entities.player import Team
+
+DT = 0.04
+
+
+def _cfg(**over):
+    cfg = dict(load_ai_config()["specialists"])
+    cfg.update(over)
+    return cfg
+
+
+def _players():
+    P = lambda pid, team, gk=False: SimpleNamespace(player_id=pid, team=team, is_goalkeeper=gk)
+    return {"attacker": P("attacker", Team.LEFT), "attacker_2": P("attacker_2", Team.LEFT),
+            "defender": P("defender", Team.RIGHT), "keeper": P("keeper", Team.RIGHT, True)}
+
+
+def _state(touches, kick_tick=100):
+    st = EpisodeState(arm="shooter")
+    st.takeover = Takeover(tick=kick_tick, kicker_id="attacker", runner_id="attacker_2", kick_count_before=0,
+                           kicker_obs={}, runner_obs=None, action=None, kick_tick=kick_tick)
+    st.touches = [Touch(kick_tick, "attacker", "kick")] + [Touch(t, p, k) for t, p, k in touches]
+    return st
+
+
+@pytest.mark.parametrize("touches,outcome,end,expected", [
+    ([], "goal", 120, "goal"),
+    ([], "shot_off_target", 130, "end_line"),
+    ([], "attacker_out", 130, "touchline"),
+    ([(110, "keeper", "possession")], "saved", 110, "save"),
+    ([(110, "keeper", "deflection")], "goal", 115, "goal"),            # parried in
+    ([(110, "defender", "possession")], "defence_possession", 110, "blocked"),
+    ([(110, "attacker_2", "possession")], "timeout", 400, "pass"),
+    ([(110, "attacker", "possession")], "timeout", 400, "self"),
+    ([(300, "attacker_2", "possession")], "timeout", 400, "none"),      # after the 4 s window
+])
+def test_shooter_event(touches, outcome, end, expected):
+    cfg = _cfg()
+    assert shooter_event(_state(touches), outcome, end, Team.LEFT, _players(), DT, cfg) == expected
+
+
+def test_shooter_event_without_a_kick_is_no_kick():
+    st = _state([])
+    st.takeover.kick_tick = None
+    assert shooter_event(st, "goal", 120, Team.LEFT, _players(), DT, _cfg()) == "no_kick"
+
+
+def test_passer_reward_needs_the_teammate():
+    cfg = _cfg()
+    with_mate = _state([(110, "attacker_2", "possession"), (130, "attacker_2", "kick")])
+    alone = _state([])
+    assert passer_reward(with_mate, "goal", cfg["rewards"]) == (cfg["rewards"]["passer"]["goal_with_teammate"], True)
+    assert passer_reward(alone, "goal", cfg["rewards"]) == (cfg["rewards"]["passer"]["goal_without_teammate"], False)
+    assert passer_reward(with_mate, "saved", cfg["rewards"]) == (0.0, True)
+
+
+@pytest.fixture
+def setup():
+    from footballcoach.ai.ppo.ppo_trainer import PPOTrainer
+    torch.manual_seed(0)
+    trainer = PPOTrainer.from_config(device=torch.device("cpu"), inference_only=True)
+    cfg = _cfg(takeover_prob=1.0)
+    pols = specialists_from_trainer(trainer, cfg, SPECIALISTS)
+    for p in pols.values():
+        p.set_initial_spreads()
+    return trainer, pols, cfg
+
+
+def _play(trainer, pols, cfg, arm, seed, deterministic=False):
+    env = build_role_env(PHASE_2_1V2)
+    env.scenario_kwargs = {**env.scenario_kwargs, "second_attacker_prob": 1.0}
+    return run_episode(env, trainer._sample_action, pols, lambda n: arm, cfg,
+                       rng=random.Random(seed), seed=seed, deterministic=deterministic)
+
+
+def test_specialist_kick_is_forced_and_log_probs_agree(setup):
+    trainer, pols, cfg = setup
+    for arm in SPECIALISTS:
+        rec = _play(trainer, pols, cfg, arm, seed=11)
+        assert rec is not None and rec["arm"] == arm and rec["kicked"]
+        a = rec["action"]
+        batch = {"kicker_obs": {k: torch.as_tensor(v[None]) for k, v in rec["kicker_obs"].items()},
+                 "kick_dir_raw": torch.as_tensor(a["kick_dir_raw"][None]),
+                 "kick_power_raw": torch.as_tensor(a["kick_power_raw"]).reshape(1, -1),
+                 "kick_spin_raw": torch.as_tensor(a["kick_spin_raw"][None])}
+        if arm in RUN_ARMS:
+            assert rec["runner_obs"] is not None and "run_dir_raw" in a
+            batch["runner_obs"] = {k: torch.as_tensor(v[None]) for k, v in rec["runner_obs"].items()}
+            batch["run_dir_raw"] = torch.as_tensor(a["run_dir_raw"][None])
+            batch["run_duration_raw"] = torch.as_tensor(a["run_duration_raw"]).reshape(1, -1)
+        with torch.no_grad():
+            ev = pols[arm].evaluate(batch)
+        assert float(ev["log_prob"][0]) == pytest.approx(a["log_prob"], abs=1e-4)
+        assert float(ev["value"][0]) == pytest.approx(a["value"], abs=1e-5)
+
+
+def test_main_net_is_untouched_by_a_specialist_update(setup):
+    trainer, pols, cfg = setup
+    before = {k: v.clone() for k, v in trainer.execution_net.state_dict().items()}
+    recs = [_play(trainer, pols, cfg, "shooter", seed=s) for s in range(20, 26)]
+    recs = [r for r in recs if r is not None]
+    opt = make_optimizer(pols["shooter"], dict(cfg, minibatch=4, epochs=2))
+    stats = ppo_update(pols["shooter"], opt, recs, dict(cfg, minibatch=4, epochs=2))
+    assert np.isfinite(stats["policy_loss"]) and np.isfinite(stats["value_loss"])
+    after = trainer.execution_net.state_dict()
+    assert all(torch.equal(before[k], after[k]) for k in before)
+    changed = any(not torch.equal(before[k], v) for k, v in pols["shooter"].ex.state_dict().items())
+    assert changed
+
+
+def test_paired_eval_reaches_the_same_takeover_state_for_every_arm(setup):
+    trainer, pols, cfg = setup
+    cfg = dict(cfg, takeover_prob=0.5)
+    rows = []
+    import hashlib
+    for seed in (3, 4):
+        for arm in ARMS:
+            rec = _play(trainer, pols, cfg, arm, seed=seed, deterministic=True)
+            if rec is None:
+                continue
+            rows.append({"seed": seed, "arm": arm,
+                         "obs_hash": hashlib.sha1(rec["kicker_obs"]["self_feat"].tobytes()).hexdigest(),
+                         **{k: rec[k] for k in ("goal", "true_reward", "event", "teammate_touched")}})
+    es = eval_summary(rows, list(ARMS))
+    assert es["all_arms_2att"]["pairing_mismatches"] == 0
+    assert es["all_arms_2att"]["seeds"] >= 1
+    summ = arm_summary([dict(r, reward=0.0, shooter_reward=0.0, kicked=True) for r in rows])
+    assert set(summ) <= set(ARMS)

@@ -1,0 +1,128 @@
+# Kick specialists: shooter, passer, wildcard, selector, refit (plan, 2026-12-18)
+
+Agreed with the user 2026-12-18. Branch `specialists`, worktree `../FootballCoach-wt-specialists`.
+
+## Why
+
+The main network dribbles and positions well (phase 1, 1v2, 2v2 seen in the UI) but passes less often
+and less well than it could. The user's hypothesis: kicks are the hard part. A kick is a 3D direction,
+power and spin, decided in a highly discontinuous landscape (a few degrees separates a goal from a save
+or a block), and PPO explores it with ONE global spread per head (state-independent kappa / sigma), one
+sample per state, with the reward arriving at the end of the trial mixed with everything else. So the
+network is discouraged from learning it. This is faster in wall-clock time than waiting for PPO, and any
+capacity problem shows up early (a refit on perfect labels that does not stick = capacity).
+
+## Overview
+
+1. Three **specialists**, each a copy of the current main checkpoint, trained by PPO on states the main
+   network actually reaches. The main network is frozen and untouched throughout.
+   - **Shooter**: always shoots from where it is. Reward from what happens to the kick (below).
+   - **Passer**: kicks AND directs the teammate's run (direction + sprint time), then hands back to the
+     main network. Rewarded for a goal only if the teammate touched the ball after the handover.
+   - **Wildcard**: same action (kick + teammate run), no constraint, rewarded like normal training.
+2. A **selector**, trained on actual trial outcomes, picks which specialist should set up the kick from a
+   given state. Inputs: the state and every specialist's value estimates.
+3. A **refit** of the main network: kick direction / power / spin (and the teammate's run) imitate the
+   chosen specialist's mean action, only where a kick can take effect (existing masked kick-head
+   training); the kick gate (WHEN to kick) stays with PPO.
+4. A **scoreboard** throughout: the same takeover states played by each specialist and by the main
+   network itself, compared on the actual trial outcome.
+
+## Episodes (the "one-kick" shortcut)
+
+- A normal phase-2 trial (same scenario kwargs as training: tiers, defender_2 with the 50/50 box/field
+  spawn, keepers, the defence's rules/network controller mix). Both attackers are pinned to the frozen
+  main network.
+- **Takeover**: at an attacker's decision tick while he holds the ball, with probability
+  `takeover_prob` per such decision (spreads takeover states over the possession), once per episode.
+  If the trial ends without a takeover the episode is discarded (counted).
+- At the takeover the arm's network forces a kick: its kick direction / power / spin replace the main
+  network's in that decision (NeuralPlayerAI.gating_override, the same hook the pass teacher uses); the
+  main network's movement etc. for that decision are kept.
+- Passer / wildcard also run the teammate: direction (von Mises) and duration (squashed normal, 0 to
+  `run_max_s`) from the specialist's forward pass on the TEAMMATE's observation; he sprints that way
+  until the time is up or he touches the ball, then the main network has him back.
+- The trial then plays out to its normal end under the main network (all arms), which gives the
+  ground-truth outcome for the selector and the scoreboard. The shooter's own reward is settled as soon
+  as its kick resolves.
+- Each episode is a single decision for the specialist: reward arrives within a second or two (shooter)
+  or at the end of a short trial (passer, wildcard), with no long credit chain. PPO here is a
+  contextual bandit: advantage = reward - V(state).
+
+### Rewards (config `specialists.rewards`)
+
+Shooter, from the first thing that happens to the kick:
+
+| event | reward |
+|---|---|
+| goal | +1.0 |
+| keeper touches it (save, parry, catch) and no goal follows within the window | +0.3 |
+| over the end line (not a goal), nobody touched it | +0.1 |
+| over a touchline, nobody touched it | -0.2 |
+| outfield defender touches it (blocked) | -0.2 |
+| teammate touches it first (a pass), incl. offside | -0.4 |
+| kicker touches it first (kicked to himself) | -0.6 |
+| nothing within `resolve_max_s` | 0.0 |
+
+The user listed the penalties as "blocked, pass, kick to himself, roughly in that order"; read as
+increasing severity (a blocked shot is still a shot). Config values, easy to flip.
+
+Passer: goal with the teammate touching the ball after the takeover +1.0; goal without -0.25 (small, so
+it does not learn to avoid goals); anything else 0.
+
+Wildcard: the trial's normal terminal reward for the attacker role (reward.phase2.terminal.attacker).
+
+## Networks
+
+- Each specialist = a full copy of the main checkpoint. Decision network frozen (feature extractor);
+  execution network trained (trunk + heads). Two extra heads on the execution trunk (256 wide):
+  `run_duration` (with its own global log-std) and `outcome_value` (below).
+- Spreads start loose and may sharpen quickly: sideways 10 deg, elevation 8 deg, power sigma 0.35,
+  spin sigma 0.6, run direction 20 deg, run duration sigma 0.5 (pre-squash). Their log-parameters get
+  their own (higher) learning rate; small entropy bonus. Untested numbers.
+- State-dependent spread: not in v1. The bounded zero-init multiplier from
+  move_dir_kappa_state_dependence_plan.md section 4 is the candidate (mixed approach; a fully free
+  per-state spread is known to collapse under PPO). Later, opt-in.
+
+### Value heads (user, 2026-12-18)
+
+- `value`: the existing execution value head, trained on the specialist's own (shaped) reward: PPO's
+  baseline.
+- `outcome_value`: predicts the trial's ACTUAL attacker reward when this specialist acts from this
+  state. Not comparable across specialists' shaped rewards otherwise; this one is, so the selector can
+  start as an argmax over the three outcome values and a learned selector can use all six values plus
+  the state as inputs.
+
+## Selector (after the specialists)
+
+- Ground truth: the trial's actual outcome, never a specialist's own value.
+- Data: takeover states with a uniformly random arm (three specialists, deterministic means, plus the
+  main network's own action), played out.
+- v1: argmax of the specialists' outcome_value heads; check against the logged outcomes.
+- v2: small network on (state features, the specialists' values) predicting each arm's outcome.
+
+## Refit (after the selector)
+
+- At states where a kick can take effect, the main network's kick heads imitate the chosen specialist's
+  mean kick; the teammate's movement imitates the run while it lasts. Kick gate untouched (PPO).
+- Same distill machinery as refit run107 (holdout KL etc.), then PPO.
+- Open: the teammate's run is a coordination problem (he must "know" the pass is coming); labels only
+  from states where the main network's own kick gate would fire (untested).
+
+## Scoreboard / evals
+
+- Every training iteration: per arm, mean shaped reward, shooter event mix, trial goal rate and mean
+  attacker reward; plus the main network's own arm on the same state distribution (randomised arm =
+  unbiased comparison).
+- Every `eval_every` iterations, paired: fixed seeds, the same takeover state for every arm (seeded
+  prefix), specialists deterministic (mean action), main network as is.
+
+## Throughput (untested estimate)
+
+~1 episode / s / worker (all-network trials, ~4 s simulated), 12 workers ~40k episodes / hour. One
+iteration ~2000 episodes per specialist + baseline ~10 min.
+
+## Status
+
+- 2026-12-18: plan written; code in progress on branch `specialists`. PPO run111 keeps running until
+  the specialists code is ready, then it is stopped (one training job at a time).

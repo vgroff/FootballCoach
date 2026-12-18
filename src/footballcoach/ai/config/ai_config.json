@@ -883,5 +883,42 @@
       "_comment_decoder_only_early_stop_min_delta": "Minimum val_loss improvement (over the best seen so far in THIS phase) to reset decoder_only_early_stop_patience's counter and count as 'improved' rather than 'stagnant'. Only has any effect when decoder_only_early_stop_patience > 0.",
       "_comment_decoder_only_pretrain_freeze_latent": "true (default) = the ENTIRE encoder (trunk AND encoder.out) is frozen for this phase -- the decoder trains purely against whatever latent the encoder already produces. false = only encoder.trunk is frozen; encoder.out trains too, with its identity rows gradient-masked so the decoder's freshest/noisiest gradient can't corrupt the identity-shortcut mapping. See physics_pretrain.ball's identical key for the full A/B-testing rationale."
     }
+  },
+  "specialists": {
+    "_comment": "Kick specialists (agent_plans/kick_specialists_plan.md, user 2026-12-18): shooter / passer / wildcard copies of the main checkpoint trained by one-decision PPO episodes (scripts/train_specialists.py) on states the FROZEN main network reaches; nothing here affects normal training. takeover_prob: chance per decision of an attacker on the ball that the episode's arm takes over (once per episode). arm_shares: episodes per arm per iteration, relative (main_kick = the main network forced to kick at the same moment with its own kick heads, the kick-quality baseline; main = left alone).",
+    "takeover_prob": 0.3,
+    "resolve_max_s": 4.0,
+    "goal_after_deflection_s": 1.0,
+    "run_max_s": 3.0,
+    "run_duration_init_frac": 0.4,
+    "init_kick_sideways_deg": 10.0,
+    "init_kick_elevation_deg": 8.0,
+    "init_kick_power_std": 0.35,
+    "init_kick_spin_std": 0.6,
+    "init_run_dir_deg": 20.0,
+    "init_run_duration_std": 0.5,
+    "_comment_init": "Loose starting spreads (user: very loose, allowed to sharpen relatively quickly via spread_lr). Untested numbers.",
+    "rewards": {
+      "shooter": {"goal": 1.0, "save": 0.3, "end_line": 0.1, "touchline": -0.2, "blocked": -0.2, "pass": -0.4, "self": -0.6, "none": 0.0, "no_kick": 0.0},
+      "passer": {"goal_with_teammate": 1.0, "goal_without_teammate": -0.25},
+      "_comment": "Shooter: from the first thing that happens to the kick (episode.shooter_event). User's order: goal > save > end line; penalties blocked, pass, kick to himself read as increasing severity. Passer: goal only counts if the teammate touched the ball after the takeover; small penalty otherwise so it does not learn to avoid goals. Wildcard: reward.phase2.terminal.attacker."
+    },
+    "workers": 12,
+    "episodes_per_arm": {"shooter": 1500, "passer": 1500, "wildcard": 1500, "main_kick": 400, "main": 400},
+    "lr": 0.0001,
+    "spread_lr": 0.003,
+    "adam_eps": 1e-05,
+    "epochs": 4,
+    "minibatch": 1024,
+    "clip": 0.2,
+    "vf_coef": 0.5,
+    "outcome_value_coef": 0.5,
+    "ent_coef": 0.002,
+    "max_grad_norm": 0.5,
+    "target_kl": 0.05,
+    "eval_every": 5,
+    "eval_seeds": 300,
+    "eval_seed_base": 71000,
+    "_comment_train": "PPO per specialist on its own samples: advantage = reward - value (one decision per episode), normalised per specialist batch; outcome_value regresses the trial's actual attacker reward (selector input). eval_every: paired eval on fixed seeds (same takeover state for every arm, specialists at their mean action)."
   }
 }
