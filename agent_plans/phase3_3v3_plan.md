@@ -176,9 +176,32 @@ phase mix 1:0.25 2:0.75; B 0.9, defender_2 0.9, defending keeper 0.9, own rules 
 - **Cross-checkpoint baseline.** Add an old-vs-old line (reference vs itself on the same seeds,
   computed once and cached) so the cross numbers have their own baseline.
 
-### Gate edge 1e-3 -> 3e-3 (in progress 2026-12-18)
+### Gate edge 1e-3 -> 3e-3, kick-spread floors -> PPO run109 (done 2026-12-18)
 - User: likely fine to loosen the edge to 3e-3 (logit +-5.8) for more exploration, coef stays 1e-3.
   Yesterday's clamp sweep (run101/cycle6) cost nothing down to 1e-2, elbow at 1e-2..3e-2.
 - Re-checking the clamp on run108/checkpoint26 (none / 1e-3 / 3e-3; 2v2 hard, 2v2 training, 3v3 hard;
   200 paired). If 3e-3 is still free: restart PPO as run109 from run108's latest checkpoint with
   ppo.gate_logit_edge_p 0.003; the [gates] percentages jump at the switch (not comparable).
+- Clamp check on run108/checkpoint26 (goals % / B first, 200 paired): 2v2 hard 36/103, 36/104, 36/102;
+  training 56/40, 57/41, 57/41; 3v3 hard 16/105, 20/107, 18/104 (none / 1e-3 / 3e-3). 3e-3 is free.
+- Kick-spread sweep (same checkpoint, global kick spread overridden at inference; goals % / misses):
+
+  | | 2v2 hard | training | 3v3 hard |
+  |---|---|---|---|
+  | sideways as trained 2.3 deg | 36/7 | 56/17 | 16/4 |
+  | 3 deg | 33/15 | 58/15 | 22/5 |
+  | 4 deg | 36/17 | 56/25 | 16/11 |
+  | 6 deg | 28/20 | 54/22 | 16/13 |
+  | 9 deg | 26/27 | 44/33 | 14/21 |
+  | 13 deg | 19/33 | 34/47 | 12/16 |
+  | elevation as trained 4 deg | 36/7 | 56/17 | 16/4 |
+  | 6 deg | 36/10 | 60/17 | 20/4 |
+  | 8 deg | 38/13 | 55/18 | 18/5 |
+  | 12 deg | 32/29 | 52/32 | 18/10 |
+  | 16 deg | 30/33 | 45/41 | 18/19 |
+
+  B first unaffected throughout. Elbow ~4 deg sideways, ~8 deg elevation. Floors set at 3 deg
+  (kick_dir_log_kappa_max 5.899229) and 6 deg (kick_dir_z_log_std_min -2.258296).
+- ent_move_dir_weight 4 -> 3 (move spread ~5 deg and widening; user: slightly less pressure).
+- PPO run109 launched 16:17 from run108/checkpoint29 (step 4,535,022,410) with all of the above
+  (commit e31b07f). Plan: run to ~100M steps past run108's start (~4,620M), then a full evaluation.
