@@ -1421,7 +1421,7 @@ misses. Good kicks usually EXIST in a state; the question is whether training ca
   timing on the same states. Forced takeovers / specialists / counterfactual arms put samples exactly where
   the policy will not go by itself.
 - Price every softening with an elbow sweep (kick spread: misses rise from ~3 deg; shooter at 1.5x its
-  spread 14.7% -> 8.7% goals) and pick the softest setting that costs little.
+  spread 14.0% -> 8.7% goals, 150 paired states) and pick the softest setting that costs little.
 - Judge softer checkpoints fairly: compare at mean actions / paired seeds (the specialists' evals do), and on
   unusual states, not only against an early, very sharp checkpoint's raw numbers. A softer network that
   has learned to play the odd situations well can look worse on paper for a while; that is often the
