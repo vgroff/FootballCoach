@@ -299,3 +299,14 @@ iteration ~2000 episodes per specialist + baseline ~10 min.
   gate_target_bound_p 0.001 -> 0.01 (all four gates; clamp sweep run101: free down to 1e-2, cliff 3e-2), PPO
   with gate_logit_edge_p 0.003 -> 0.01 and a larger coef (0.001 holds 13-21% outside the band, flat over
   run111); re-check the 0.01 clamp's play cost on the refit network first; kick temperature sweep on top.
+- IDEA, not scheduled (user 2026-12-19): kick-conditioned baseline in PPO. Already: kick dir / power / spin
+  log-probs count only where the kick gate fired (action_sampling kick_mask). Not done: one advantage
+  (G - V(s)) and one JOINT clipped ratio for every head (ppo_update ~1116). For the kick params, baseline
+  Q_kick(s) = value given a kick fires now is still unbiased and removes the zero-mean noise term
+  (Q_kick - V) grad log pi(params); that gap is large here (forced kick -0.48 vs own timing +0.68 true reward,
+  same states), so every kick in a "kicking now is worse" state is pushed away from, however good. Also the
+  gate and params share one clip, so a big gate move can switch the params off for the update. Design:
+  Q_kick head (detached trunk, trained on kick rows' returns), params advantage G - Q_kick with their own
+  clipped ratio, gate + rest G - V with theirs; Q_kick - V maps where kicking is undervalued (the gate x kick
+  trap). The specialists are this setup (confounded with targeted states). First: an offline estimate of how
+  much gradient variance the gap adds.
