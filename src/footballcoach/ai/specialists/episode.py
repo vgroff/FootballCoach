@@ -24,6 +24,7 @@ class Touch:
     tick: int
     player_id: str
     kind: str
+    ball_xy: Optional[tuple] = None       # ball (x, y) at the touch
 
 
 @dataclass
@@ -43,6 +44,10 @@ class Takeover:
     kicker_value: Optional[float] = None
     recv_decision_tick: Optional[int] = None
     recv_value: Optional[float] = None
+    # Ball (x, y) at the takeover and the centre of the goal being attacked
+    # (pass shaping: progress toward goal).
+    kick_xy: Optional[tuple] = None
+    goal_xy: Optional[tuple] = None
 
 
 @dataclass
@@ -59,7 +64,8 @@ def _install_touch_log(match, state: EpisodeState) -> None:
     orig = match._on_ball_touched
 
     def hooked(player, kind):
-        state.touches.append(Touch(match.tick_index, player.player_id, kind))
+        b = match.ball.position
+        state.touches.append(Touch(match.tick_index, player.player_id, kind, (float(b.x), float(b.y))))
         return orig(player, kind)
 
     match._on_ball_touched = hooked
@@ -150,6 +156,12 @@ def passer_reward(state: EpisodeState, event: str, final_outcome: str, end_tick:
       takeover), clipped to +-value_gain_clip: a pass into a better position
       (by the frozen main network's own estimate of the attack's outcome) pays
       more. Untested shaping; the critic's R2 is ~0.75;
+    - completed: plus progress_coef * clip(metres the ball gained toward the
+      goal centre between the takeover and the teammate's first touch /
+      progress_scale_m, progress_min, 1) (user 2026-12-19: passes that move
+      the ball toward goal / reach the teammate closer to goal). Equivalent
+      to rewarding the reception's closeness to goal up to a state-only
+      term, which the value baseline absorbs;
     - a goal after the teammate touched the ball pays goal_with_teammate on
       top; a goal without his touch goal_without_teammate.
     """
@@ -158,7 +170,15 @@ def passer_reward(state: EpisodeState, event: str, final_outcome: str, end_tick:
     touched = tk is not None and tk.runner_id is not None and any(
         t.player_id == tk.runner_id and t.tick >= tk.tick for t in state.touches)
     res = pass_result(state, event, final_outcome, end_tick) if tk is not None else "none"
-    parts = {"result": res, "touched": touched, "pass": float(p.get(res, 0.0)), "value_gain": 0.0, "goal": 0.0}
+    parts = {"result": res, "touched": touched, "pass": float(p.get(res, 0.0)), "value_gain": 0.0, "goal": 0.0,
+             "progress": 0.0}
+    if res == "completed" and tk.kick_xy is not None and tk.goal_xy is not None:
+        recv = next(t for t in state.touches if t.tick >= tk.kick_tick and t.player_id != tk.kicker_id)
+        if recv.ball_xy is not None:
+            gained = math.dist(tk.kick_xy, tk.goal_xy) - math.dist(recv.ball_xy, tk.goal_xy)
+            frac = gained / float(p.get("progress_scale_m", 20.0))
+            parts["progress"] = float(p.get("progress_coef", 0.0)) * max(float(p.get("progress_min", -1.0)), min(1.0, frac))
+            parts["progress_m"] = gained
     if res == "completed" and tk.kicker_value is not None and tk.recv_value is not None:
         gain = float(p.get("value_gain_coef", 0.0)) * (tk.recv_value - tk.kicker_value)
         clip = float(p.get("value_gain_clip", 1.0))
@@ -166,7 +186,7 @@ def passer_reward(state: EpisodeState, event: str, final_outcome: str, end_tick:
         parts["raw_value_gain"] = tk.recv_value - tk.kicker_value
     if final_outcome == "goal":
         parts["goal"] = float(p["goal_with_teammate"] if touched else p["goal_without_teammate"])
-    return parts["pass"] + parts["value_gain"] + parts["goal"], parts
+    return parts["pass"] + parts["value_gain"] + parts["progress"] + parts["goal"], parts
 
 
 def _obs_np(obs_dict) -> dict:
@@ -206,6 +226,8 @@ def run_episode(env, main_sample_fn: Callable, policies: dict, choose_arm: Calla
     _install_touch_log(match, state)
     takeover_prob = float(cfg.get("takeover_prob", 0.3))
     attacking_team = env._attacking_team
+    from footballcoach.actions import opponent_goal_centre
+    goal_c = opponent_goal_centre(match.pitch, attacking_team)
     dt = match.dt_s
 
     # The frozen main critic's value at each attacker's latest decision: wrap
@@ -282,6 +304,8 @@ def run_episode(env, main_sample_fn: Callable, policies: dict, choose_arm: Calla
                 runner_obs=_obs_np(runner_obs_t) if runner_obs_t is not None else None,
                 action=action,
                 kicker_value=last_value.get(pid),
+                kick_xy=(float(match.ball.position.x), float(match.ball.position.y)),
+                goal_xy=(float(goal_c.x), float(goal_c.y)),
             )
             if action is not None and "run_direction" in action:
                 tk.run_until_tick = match.tick_index + int(round(action["run_duration_s"] / dt))
@@ -339,6 +363,7 @@ def run_episode(env, main_sample_fn: Callable, policies: dict, choose_arm: Calla
     rec["pass_result"] = p_parts["result"]
     rec["pass_value_gain"] = p_parts["value_gain"]
     rec["pass_raw_value_gain"] = p_parts.get("raw_value_gain")
+    rec["pass_progress_m"] = p_parts.get("progress_m")
     rec["teammate_touched"] = p_parts["touched"]
     rec["kicker_value"] = state.takeover.kicker_value
     rec["recv_value"] = state.takeover.recv_value

@@ -3,6 +3,7 @@ classification, log-prob consistency between acting and the PPO update, the
 takeover in a real trial, paired evals, and one update step."""
 from __future__ import annotations
 
+import math
 import random
 from types import SimpleNamespace
 
@@ -106,8 +107,11 @@ def test_a_completed_pass_beats_every_failure_without_a_goal():
     p = _cfg()["rewards"]["passer"]
     worst = _state([(110, "attacker_2", "possession")])
     worst.takeover.kicker_value, worst.takeover.recv_value = 3.0, -3.0         # gain clipped to -value_gain_clip
+    worst.takeover.kick_xy, worst.takeover.goal_xy = (30.0, 0.0), (52.5, 0.0)
+    worst.touches[1].ball_xy = (-20.0, 0.0)                                     # 50 m backwards: progress clipped
     r_worst, parts = _passer(worst, "timeout", 400)
     assert parts["value_gain"] == pytest.approx(-p["value_gain_clip"])
+    assert parts["progress"] == pytest.approx(p["progress_coef"] * p["progress_min"])
     failures = [
         _passer(_state([(110, "defender", "possession")]), "defence_possession", 110),
         _passer(_state([(110, "keeper", "possession")]), "saved", 110),
@@ -119,6 +123,24 @@ def test_a_completed_pass_beats_every_failure_without_a_goal():
     ]
     assert [f[1]["result"] for f in failures] == ["intercepted", "intercepted", "out", "out", "self", "none", "offside"]
     assert r_worst > max(f[0] for f in failures)
+
+
+def test_pass_progress_rewards_moving_the_ball_toward_goal():
+    p = _cfg()["rewards"]["passer"]
+
+    def completed(recv_xy):
+        st = _state([(110, "attacker_2", "possession")])
+        st.takeover.kick_xy, st.takeover.goal_xy = (10.0, 5.0), (52.5, 0.0)
+        st.touches[1].ball_xy = recv_xy
+        return _passer(st, "timeout", 400)
+
+    r_fwd, parts = completed((30.0, 0.0))
+    gained = math.dist((10.0, 5.0), (52.5, 0.0)) - 22.5
+    assert parts["progress_m"] == pytest.approx(gained)
+    assert parts["progress"] == pytest.approx(p["progress_coef"] * min(1.0, gained / p["progress_scale_m"]))
+    r_side, _ = completed((10.0, -5.0))
+    r_back, _ = completed((0.0, 5.0))
+    assert r_fwd > r_side > r_back
 
 
 def test_pass_value_gain_rewards_a_better_reception():

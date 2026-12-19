@@ -189,3 +189,13 @@ iteration ~2000 episodes per specialist + baseline ~10 min.
 - Iteration time at 0.05: ~16 min (12,300 episodes played per 5,300 kept, 57% without a takeover; 12.7
   episodes / s on 12 workers, CPU ~50%). Run 5 stopped before its first iteration; run 6 = --resume
   checkpoints/specialists_run4/latest.pt (iteration 23) with rewards v2, takeover_prob 0.08, 16 workers (user).
+- Run 6 iteration 24 (8%: ~10 min / iteration, 43% of episodes without a takeover). Paired eval, 144 seeds:
+  shooter direct goals 18.8% vs main_kick 6.9% (episode goals 18.8% vs 15.3%); passer 11.1% episode goals vs
+  15.3% while completing 35% of passes vs 24%; it has been the lowest arm in all three paired evals.
+- I guessed the passer had learned safe sideways / backward passes (value gain -0.15). Probe (run 6 iteration 25):
+  WRONG -- 91% of its completed passes go forward (mean 6.1 m; main_kick 8.7 m) and 34% of them lead to a goal
+  (main_kick 16%, n=56 / 25). The goal gap is elsewhere: fewer direct goals (by design), more 'none' kicks
+  (8% vs 1.5%), and possibly fewer goals from rebounds after blocks / saves (not yet checked).
+- Passer progress shaping (user): completed passes + 0.5 x clip(metres gained toward the goal centre / 20 m,
+  -0.4, 1); value_gain_clip 0.5 -> 0.25; goal_with_teammate 2.0 -> 3.0 (user). Run 7 = --resume
+  checkpoints/specialists_run6/latest.pt.

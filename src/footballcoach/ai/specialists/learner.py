@@ -147,6 +147,10 @@ def arm_summary(records: list) -> dict:
         if misses:
             out[arm]["end_line_miss_m_median"] = float(np.median(misses))
             out[arm]["end_line_within_1m_pct"] = 100.0 * sum(m <= 1.0 for m in misses) / n
+        prog = [r["pass_progress_m"] for r in rs if r.get("pass_progress_m") is not None]
+        if prog:
+            out[arm]["pass_progress_m_mean"] = float(np.mean(prog))
+            out[arm]["pass_forward_pct"] = 100.0 * sum(x > 0 for x in prog) / len(prog)
         gains = [r["pass_raw_value_gain"] for r in rs if r.get("pass_raw_value_gain") is not None]
         if gains:
             out[arm]["pass_raw_value_gain"] = float(np.mean(gains))
