@@ -130,8 +130,12 @@ Wildcard: the trial's normal terminal reward for the attacker role (reward.phase
   weighted by the teacher's P(kick)); spin now in the refit KL (fit_kick_spin; it never was before). B's run
   is NOT taught yet (runs are ~0.16 s). White-box (real takeover states): untouched specialist copies give
   the teacher anchor's kick heads exactly; batched labels = per-row predict_outcome / forward.
-- Success test (planned): the refit student's own play (free timing, the "main" arm and the vs-rules evals)
-  against ckpt16, plus main_kick against the selector on paired seeds.
+- GATE TO PPO (user 2026-12-19): the main network must perform as well as the best specialist for each case,
+  checked end to end. Test: eval_selector --student <refit ckpt> (1000 seeds): student_kick (the refit's mean
+  kick from the same takeover state, prefix/aftermath = ckpt16) vs the selector, paired, per case (the
+  specialist the selector picked) and overall; main_mean (ckpt16's mean kick) is the before. Smoke with
+  --student = ckpt16: student_kick == main_mean on 22/22 states. Plus the refit's free play must not drop
+  (vs-rules evals vs ckpt16). Only then resume main PPO (fresh run dir) from the refit.
 - Open: the teammate's run is a coordination problem (he must "know" the pass is coming); labels only
   from states where the main network's own kick gate would fire (untested).
 
