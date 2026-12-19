@@ -1391,6 +1391,42 @@ team touch it last" fact internally (comparing
 logic; this field exposes the same underlying fact to the observation
 instead of leaving it as a rules-only/reward-only computation.
 
+### Design principle: sharpen slowly, explore where the policy will not go on its own (user + agent, 2026-12-19)
+
+Football here is chaotic, discontinuous and high-dimensional: a goal is a narrow region of kick space
+(direction x elevation x power x spin, from this exact state), and right next to it are saves, blocks and
+misses. Good kicks usually EXIST in a state; the question is whether training can still find them.
+
+**How it goes wrong (seen repeatedly in this project):**
+- *Sharp and wrong.* Once a head is confident, on-policy PPO only gets gradient near its current mean; in a
+  discontinuous landscape the local gradient there says little about the better kick a few degrees away.
+- *The coupled-heads trap (gate x kick).* If the kick heads are poor in a kind of state, kicking there pays
+  badly, so the kick gate learns "don't kick here"; with the gate shut, the kick heads never get samples
+  there and never improve. Self-confirming: the network learns "don't kick until you have to" instead of
+  "learn the kick". Evidence: the kick specialists (agent_plans/kick_specialists_plan.md), trained only
+  on states where the main network's own gate rarely fires, found an extra ~8 goal points (selector v0 29.9%
+  vs the main network's own forced kick 21.8%, 1000 paired seeds) from kicks the main network had abandoned.
+- *Saturated gates.* Gate logits at -20 are never sampled the other way, so PPO cannot learn the other
+  action pays (hence the gate edge penalty, bc.gate_logit_edge_penalty).
+- *Hard clamps freeze, not slow.* run109's kick-spread clamp gave zero gradient and froze the spread
+  (kick_dir_log_kappa comments in ai_config.json); move_dir kappa ran 133 -> 470 in run 304 (see the move_dir kappa section).
+
+**What to do:**
+- Let spreads and gates sharpen slowly and from the data (spread learning rates, per-head entropy weights,
+  temperature-style resets like --reset-bernoullis / --reset-dir-log-std); prefer soft, reversible levers
+  over hard clamps. The specialists started at ~10 deg sideways and sharpened on their own to ~4.7 deg over
+  ~100 iterations while still improving.
+- Prefer TARGETED exploration to global softening. Softening everything costs everywhere: forcing a kick at
+  random on-ball moments (the specialists' main_kick arm) scores 21-23% vs 37-41% for the same network's own
+  timing on the same states. Forced takeovers / specialists / counterfactual arms put samples exactly where
+  the policy will not go by itself.
+- Price every softening with an elbow sweep (kick spread: misses rise from ~3 deg; shooter at 1.5x its
+  spread 14.7% -> 8.7% goals) and pick the softest setting that costs little.
+- Judge softer checkpoints fairly: compare at mean actions / paired seeds (the specialists' evals do), and on
+  unusual states, not only against an early, very sharp checkpoint's raw numbers. A softer network that
+  has learned to play the odd situations well can look worse on paper for a while; that is often the
+  better network.
+
 ### Restitution coefficient in observations
 
 `match.ball_physics_params.bounce_restitution_vertical` is used as the
