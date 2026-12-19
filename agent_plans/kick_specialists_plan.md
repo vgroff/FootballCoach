@@ -294,7 +294,8 @@ iteration ~2000 episodes per specialist + baseline ~10 min.
   value refit -> PPO.
 - Gates at the PPO restart (user 2026-12-19: slow sharpening for every gate / head; asked whether the edge
   penalty means much stronger Bernoulli entropy). Answer: no, entropy's gradient vanishes at saturation
-  (knowledge.md "sharpen slowly"). Plan (untested combination of measured knobs): selector refit with
+  (knowledge.md "sharpen slowly"). NOT SCHEDULED (user: "one thing at a time", the edge penalty works; keep
+  in mind only). Refit keeps gate_target_bound_p 0.001, PPO keeps edge p 0.003. Ideas for later: selector refit with
   gate_target_bound_p 0.001 -> 0.01 (all four gates; clamp sweep run101: free down to 1e-2, cliff 3e-2), PPO
   with gate_logit_edge_p 0.003 -> 0.01 and a larger coef (0.001 holds 13-21% outside the band, flat over
   run111); re-check the 0.01 clamp's play cost on the refit network first; kick temperature sweep on top.
