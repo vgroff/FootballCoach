@@ -29,13 +29,32 @@ def make_optimizer(policy, cfg: dict) -> torch.optim.Optimizer:
     trunk (value_lr; they start from zero), the global spreads (spread_lr)."""
     net, spread = policy.trainable_parameters()
     value = list(policy.extras.value.parameters()) + list(policy.extras.outcome_value.parameters())
-    value_ids = {id(p) for p in value}
+    value_ids = {id(p) for p in value} | {id(p) for p in run_kick_parameters(policy)}
     net = [p for p in net if id(p) not in value_ids]
     return torch.optim.Adam([
         {"params": net, "lr": float(cfg["lr"])},
         {"params": value, "lr": float(cfg.get("value_lr", 1e-3))},
         {"params": spread, "lr": float(cfg["spread_lr"])},
     ], eps=float(cfg.get("adam_eps", 1e-5)))
+
+
+def run_kick_parameters(policy) -> list:
+    rk = policy.extras.run_kick
+    return [] if rk is None else list(rk.parameters())
+
+
+def ensure_run_kick_group(optimizer, policy, cfg: dict) -> None:
+    """Add the kick-conditioned run head as a 4th Adam group (run_kick_lr; it
+    starts at zero) if the policy has one and the optimizer does not yet.
+    Separate from make_optimizer so a run resumed from a checkpoint saved
+    without the head can load its 3-group optimizer state first."""
+    params = run_kick_parameters(policy)
+    if not params:
+        return
+    have = {id(p) for g in optimizer.param_groups for p in g["params"]}
+    if any(id(p) in have for p in params):
+        return
+    optimizer.add_param_group({"params": params, "lr": float(cfg.get("run_kick_lr", 3e-4))})
 
 
 def ppo_update(policy, optimizer, records: list, cfg: dict) -> dict:
@@ -55,6 +74,8 @@ def ppo_update(policy, optimizer, records: list, cfg: dict) -> dict:
         batch["runner_obs"] = stack_obs([r["runner_obs"] for r in records])
         batch["run_dir_raw"] = torch.as_tensor(np.stack([a["run_dir_raw"] for a in acts]))
         batch["run_duration_raw"] = torch.as_tensor(np.stack([a["run_duration_raw"] for a in acts])).reshape(n, -1)
+        if policy.extras.run_kick is not None:
+            batch["run_kick_feat"] = torch.as_tensor(np.stack([a["run_kick_feat"] for a in acts]))
     reward = torch.tensor([float(r["reward"]) for r in records], device=dev)
     true_r = torch.tensor([float(r["true_reward"]) for r in records], device=dev)
     old_lp = torch.tensor([float(a["log_prob"]) for a in acts], device=dev)
@@ -147,6 +168,10 @@ def arm_summary(records: list) -> dict:
         if misses:
             out[arm]["end_line_miss_m_median"] = float(np.median(misses))
             out[arm]["end_line_within_1m_pct"] = 100.0 * sum(m <= 1.0 for m in misses) / n
+        runs = [r["action"]["run_duration_s"] for r in rs if "run_duration_s" in r.get("action", {})]
+        if runs:
+            out[arm]["run_duration_s_mean"] = float(np.mean(runs))
+            out[arm]["run_duration_s_p90"] = float(np.percentile(runs, 90))
         prog = [r["pass_progress_m"] for r in rs if r.get("pass_progress_m") is not None]
         if prog:
             out[arm]["pass_progress_m_mean"] = float(np.mean(prog))

@@ -371,6 +371,7 @@ def run_episode(env, main_sample_fn: Callable, policies: dict, choose_arm: Calla
     if state.takeover.action is not None:
         a = state.takeover.action
         rec["action"] = {k: a[k] for k in ("kick_dir_raw", "kick_power_raw", "kick_spin_raw", "log_prob", "value",
-                                           "outcome_value", "run_dir_raw", "run_duration_raw", "run_duration_s")
+                                           "outcome_value", "run_dir_raw", "run_duration_raw", "run_duration_s",
+                                           "run_kick_feat")
                          if k in a}
     return rec

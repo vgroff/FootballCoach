@@ -114,7 +114,7 @@ def _fmt_arms(summary: dict) -> list[str]:
 def main(argv=None) -> None:
     from footballcoach.ai.config import load_ai_config
     from footballcoach.ai.specialists import ARMS, SPECIALISTS
-    from footballcoach.ai.specialists.learner import arm_summary, eval_summary, make_optimizer, ppo_update
+    from footballcoach.ai.specialists.learner import arm_summary, eval_summary, ensure_run_kick_group, make_optimizer, ppo_update
     from footballcoach.ai.specialists.policy import build_specialists
 
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -149,12 +149,18 @@ def main(argv=None) -> None:
         for n in SPECIALISTS:
             pols[n].load_state(ck["policies"][n])
             opts[n] = make_optimizer(pols[n], cfg)
+            # A checkpoint saved with the kick-conditioned run head has its
+            # 4th group; one saved before has 3 (the head then starts at zero).
+            if len(ck["optimizers"][n]["param_groups"]) > len(opts[n].param_groups):
+                ensure_run_kick_group(opts[n], pols[n], cfg)
             opts[n].load_state_dict(ck["optimizers"][n])
+            ensure_run_kick_group(opts[n], pols[n], cfg)
         start_it = int(ck["iteration"]) + 1
         log.info(f"resumed from {args.resume} at iteration {start_it}")
     else:
         for n in SPECIALISTS:
             pols[n].set_initial_spreads()
+            ensure_run_kick_group(opts[n], pols[n], cfg)
     n_workers = int(cfg["workers"] if args.workers is None else args.workers)
     quotas = {arm: max(1, int(round(int(cfg["episodes_per_arm"][arm]) * args.scale))) for arm in ARMS}
     log.info(f"main checkpoint {args.checkpoint}; device {args.device}; workers {n_workers}; quotas {quotas}")

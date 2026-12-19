@@ -7,7 +7,16 @@ execution trunk's output ``h`` (captured with a forward hook):
 - ``run_duration``: the teammate's sprint time (passer / wildcard), a squashed
   normal on [0, run_max_s] with its own global log-std;
 - ``outcome_value``: the trial's actual attacker reward when this specialist
-  acts from this state (selector input; agent_plans/kick_specialists_plan.md).
+  acts from this state (selector input; agent_plans/kick_specialists_plan.md);
+- ``run_kick`` (opt-in, config ``run_kick_conditioned``): the teammate's run
+  sees the ACTUAL kick. An MLP on [runner h, kick features] -> (turn of the run
+  direction in radians, shift of the run-duration logit), last layer zero-init
+  so a warm-started specialist acts exactly as before until it learns to use
+  it. Kick features (KICK_FEAT_DIM, in the runner's canonical frame): sampled
+  and mean kick direction (3 + 3, unit vectors, so elevation included),
+  sampled and mean power fraction (1 + 1), sampled and mean spin coefficients
+  (topspin, sidespin; 2 + 2, zeros while the spin head is frozen);
+  computed at act time and stored, so the PPO update sees the same inputs.
 
 Kick and run directions use the same distribution heads as the main trainer
 (PPOTrainer._kick_dir_head / _kick_power_head / _kick_spin_dist /
@@ -27,6 +36,7 @@ from footballcoach.ai.obs.canonical import mirror_x, x_sign_of
 from footballcoach.ai.ppo.trainer_common import _ai_types
 
 OBS_KEYS_SKIP: frozenset = frozenset()
+KICK_FEAT_DIM = 12
 
 
 def log_kappa_for_deg(deg: float) -> float:
@@ -57,7 +67,7 @@ class SpecialistExtras(nn.Module):
     2-4 minibatches). So only the policy trains the trunk."""
 
     def __init__(self, trunk_hidden: int, run_duration_init_frac: float, run_duration_log_std: float,
-                 value_hidden: int = 128):
+                 value_hidden: int = 128, run_kick_conditioned: bool = False, run_kick_hidden: int = 64):
         super().__init__()
         self.run_duration = nn.Linear(trunk_hidden, 1)
         nn.init.zeros_(self.run_duration.weight)
@@ -66,6 +76,12 @@ class SpecialistExtras(nn.Module):
         self.run_duration_log_std = nn.Parameter(torch.full((1,), float(run_duration_log_std)))
         self.value = _value_mlp(trunk_hidden, value_hidden)
         self.outcome_value = _value_mlp(trunk_hidden, value_hidden)
+        self.run_kick = None
+        if run_kick_conditioned:
+            self.run_kick = nn.Sequential(nn.Linear(trunk_hidden + KICK_FEAT_DIM, run_kick_hidden), nn.ReLU(),
+                                          nn.Linear(run_kick_hidden, 2))
+            nn.init.zeros_(self.run_kick[2].weight)
+            nn.init.zeros_(self.run_kick[2].bias)
 
 
 class SpecialistPolicy:
@@ -85,7 +101,9 @@ class SpecialistPolicy:
         ex = self.ex
         trunk_hidden = int(ex.trunk[-2].out_features) if isinstance(ex.trunk[-2], nn.Linear) else 256
         self.extras = SpecialistExtras(trunk_hidden, float(cfg.get("run_duration_init_frac", 0.4)),
-                                       math.log(float(cfg.get("init_run_duration_std", 0.5)))).to(self.device)
+                                       math.log(float(cfg.get("init_run_duration_std", 0.5))),
+                                       run_kick_conditioned=self.has_run and bool(cfg.get("run_kick_conditioned", False)),
+                                       ).to(self.device)
         self._h = None
         ex.trunk.register_forward_hook(self._capture_h)
         for p in trainer.decision_net.parameters():
@@ -151,12 +169,39 @@ class SpecialistPolicy:
         ks = t._kick_spin_dist(e_heads.kick_spin, ex.kick_spin_log_std)
         return kd, kp, ks
 
-    def _run_dists(self, e_heads, h):
+    def _run_dists(self, e_heads, h, kick_feat: Optional[torch.Tensor] = None):
         t, ex = self.trainer, self.ex
-        md = t._move_dir_head(e_heads.move_direction, ex.move_dir_log_kappa)
-        dur = SquashedNormalHead(self.extras.run_duration(h), self.extras.run_duration_log_std,
+        move = e_heads.move_direction
+        dur_mean = self.extras.run_duration(h)
+        if self.extras.run_kick is not None:
+            assert kick_feat is not None, "run_kick_conditioned needs the kick features"
+            d = self.extras.run_kick(torch.cat([h, kick_feat.to(h.device, h.dtype)], dim=-1))
+            c, s_ = torch.cos(d[:, 0:1]), torch.sin(d[:, 0:1])
+            move = torch.cat([move[:, 0:1] * c - move[:, 1:2] * s_, move[:, 0:1] * s_ + move[:, 1:2] * c], dim=-1)
+            dur_mean = dur_mean + d[:, 1:2]
+        md = t._move_dir_head(move, ex.move_dir_log_kappa)
+        dur = SquashedNormalHead(dur_mean, self.extras.run_duration_log_std,
                                  low=0.0, high=self.run_max_s, squash="sigmoid")
         return md, dur
+
+    def _kick_feat(self, kd, kp, ks, kdir_raw, kpow_raw, kspin_raw, x_sign: float, r_sign: float) -> torch.Tensor:
+        """(1, KICK_FEAT_DIM) kick features in the runner's canonical frame."""
+        def to_runner(v):
+            v = v / (v.norm(dim=-1, keepdim=True) + 1e-6)
+            return mirror_x(mirror_x(v.squeeze(0), x_sign), r_sign).reshape(1, -1)
+        mean_dir = kd.mode_physical()
+        sampled_pow = kp.to_physical(kpow_raw).reshape(1, 1)
+        mean_pow = kp.to_physical(kp.dist.mean).reshape(1, 1)
+
+        def spin(raw):
+            # Physical (topspin, sidespin) in [-1, 1]; a horizontal mirror
+            # negates sidespin (PPOTrainer._kick_spin_world_coeffs).
+            if self.trainer._kick_spin_frozen or raw.shape[-1] != 2:
+                return torch.zeros(1, 2, device=raw.device)
+            c = 2.0 * torch.sigmoid(raw.reshape(1, 2)) - 1.0
+            return torch.cat([c[:, 0:1], c[:, 1:2] * (x_sign * r_sign)], dim=-1)
+        return torch.cat([to_runner(kdir_raw), to_runner(mean_dir), sampled_pow, mean_pow,
+                          spin(kspin_raw), spin(ks.mean)], dim=-1).float()
 
     # ------------------------------------------------------------------
     # acting (no grad, one row)
@@ -195,13 +240,17 @@ class SpecialistPolicy:
         if self.has_run and runner_obs is not None:
             ro = {k: v.unsqueeze(0) for k, v in runner_obs.items()}
             re, rh, rxs = self._forward(ro)
-            md, dur = self._run_dists(re, rh)
+            r_sign = float(rxs.reshape(-1)[0])
+            kfeat = None
+            if self.extras.run_kick is not None:
+                kfeat = self._kick_feat(kd, kp, ks, kdir_raw, kpow_raw, kspin_raw, x_sign, r_sign)
+                out["run_kick_feat"] = kfeat.squeeze(0).cpu().numpy().astype(np.float32)
+            md, dur = self._run_dists(re, rh, kfeat)
             if deterministic:
                 mdir_raw, dur_raw = md.mode_physical(), dur.dist.mean
             else:
                 mdir_raw, dur_raw = md.sample_raw(), dur.sample_raw()
             lp = lp + md.log_prob(mdir_raw) + dur.log_prob(dur_raw)
-            r_sign = float(rxs.reshape(-1)[0])
             mphys = mdir_raw / (mdir_raw.norm(dim=-1, keepdim=True) + 1e-6)
             out.update({
                 "run_direction": mirror_x(mphys.squeeze(0), r_sign).cpu().numpy().astype(np.float32),
@@ -233,7 +282,8 @@ class SpecialistPolicy:
         outcome_value = self.extras.outcome_value(h.detach()).reshape(-1)
         if self.has_run:
             re, rh, _ = self._forward(batch["runner_obs"])
-            md, dur = self._run_dists(re, rh)
+            kf = batch.get("run_kick_feat")
+            md, dur = self._run_dists(re, rh, kf.to(dev) if kf is not None else None)
             lp = lp + md.log_prob(batch["run_dir_raw"].to(dev)) + dur.log_prob(batch["run_duration_raw"].to(dev))
             ent = ent + md.entropy() + dur.entropy()
         ent = ent.reshape(-1) if ent.dim() > 0 else ent.expand(value.shape[0])
@@ -267,8 +317,13 @@ class SpecialistPolicy:
         }
 
     def load_state(self, state: dict) -> None:
+        """Strict, except that a state saved before run_kick existed loads
+        into a run_kick policy (the head then starts at its zero init)."""
         self.ex.load_state_dict(state["execution"])
-        self.extras.load_state_dict(state["extras"])
+        missing, unexpected = self.extras.load_state_dict(state["extras"], strict=False)
+        bad = [k for k in missing if not k.startswith("run_kick.")] + list(unexpected)
+        if bad:
+            raise RuntimeError(f"specialist extras state mismatch: {bad}")
 
 
 def build_specialists(checkpoint: str, cfg: dict, names, *, device: str = "cpu"):

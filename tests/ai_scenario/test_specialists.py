@@ -258,3 +258,84 @@ def test_value_heads_do_not_train_the_trunk(setup):
     (ev["value"].sum() + ev["outcome_value"].sum()).backward()
     assert all(p.grad is None or float(p.grad.abs().sum()) == 0.0 for p in pol.ex.parameters())
     assert any(p.grad is not None for p in pol.extras.value.parameters())
+
+
+def _run_kick_setup(trainer):
+    cfg = _cfg(takeover_prob=1.0, run_kick_conditioned=True)
+    pols = specialists_from_trainer(trainer, cfg, ("passer",))
+    pols["passer"].set_initial_spreads()
+    return cfg, pols
+
+
+def _run_batch(rec):
+    a = rec["action"]
+    b = {"kicker_obs": {k: torch.as_tensor(v[None]) for k, v in rec["kicker_obs"].items()},
+         "kick_dir_raw": torch.as_tensor(a["kick_dir_raw"][None]),
+         "kick_power_raw": torch.as_tensor(a["kick_power_raw"]).reshape(1, -1),
+         "kick_spin_raw": torch.as_tensor(a["kick_spin_raw"][None]),
+         "runner_obs": {k: torch.as_tensor(v[None]) for k, v in rec["runner_obs"].items()},
+         "run_dir_raw": torch.as_tensor(a["run_dir_raw"][None]),
+         "run_duration_raw": torch.as_tensor(a["run_duration_raw"]).reshape(1, -1)}
+    if "run_kick_feat" in a:
+        b["run_kick_feat"] = torch.as_tensor(a["run_kick_feat"][None])
+    return b
+
+
+def test_kick_conditioned_run_log_probs_agree_and_start_as_the_old_run(setup):
+    """run_kick_conditioned: act and evaluate agree; at its zero init the head
+    leaves the run distribution exactly as without it."""
+    trainer, old_pols, _ = setup
+    cfg, pols = _run_kick_setup(trainer)
+    pol = pols["passer"]
+    pol.load_state(old_pols["passer"].state())                      # an old (head-less) state loads
+    rec = _play(trainer, pols, cfg, "passer", seed=11)
+    assert rec is not None and rec["action"]["run_kick_feat"].shape == (12,)
+    b = _run_batch(rec)
+    with torch.no_grad():
+        ev = pol.evaluate(b)
+        old = dict(b); old.pop("run_kick_feat")
+        ev_old = old_pols["passer"].evaluate(old)
+    assert float(ev["log_prob"][0]) == pytest.approx(rec["action"]["log_prob"], abs=1e-4)
+    assert float(ev["log_prob"][0]) == pytest.approx(float(ev_old["log_prob"][0]), abs=1e-5)
+
+
+def test_kick_conditioned_run_responds_to_the_actual_kick(setup):
+    trainer, _, _ = setup
+    cfg, pols = _run_kick_setup(trainer)
+    pol = pols["passer"]
+    with torch.no_grad():
+        torch.nn.init.normal_(pol.extras.run_kick[2].weight, std=0.5)
+    rec = _play(trainer, pols, cfg, "passer", seed=12)
+    b = _run_batch(rec)
+    other = dict(b)
+    f = b["run_kick_feat"].clone()
+    f[0, 0:3] = -f[0, 0:3]                                          # the ball went the other way
+    other["run_kick_feat"] = f
+    with torch.no_grad():
+        lp1, lp2 = pol.evaluate(b)["log_prob"], pol.evaluate(other)["log_prob"]
+    assert not torch.allclose(lp1, lp2)
+
+
+def test_resume_into_a_kick_conditioned_run_adds_its_optimizer_group(setup):
+    from footballcoach.ai.specialists.learner import ensure_run_kick_group
+    trainer, old_pols, cfg_old = setup
+    old_opt = make_optimizer(old_pols["passer"], cfg_old)
+    cfg, pols = _run_kick_setup(trainer)
+    pol = pols["passer"]
+    pol.load_state(old_pols["passer"].state())
+    opt = make_optimizer(pol, cfg)
+    opt.load_state_dict(old_opt.state_dict())
+    ensure_run_kick_group(opt, pol, cfg)
+    assert len(opt.param_groups) == 4
+    recs = [r for r in (_play(trainer, pols, cfg, "passer", seed=s) for s in range(30, 36)) if r is not None]
+    # An untrained net's episodes tend to share one reward (zero normalised
+    # advantage, no policy gradient): give them different ones.
+    recs = [dict(r, reward=float(i % 2) * 2.0 - 1.0) for i, r in enumerate(recs)]
+    before = pol.extras.run_kick[2].weight.detach().clone()
+    stats = ppo_update(pol, opt, recs, dict(cfg, minibatch=4, epochs=2))
+    assert np.isfinite(stats["policy_loss"])
+    assert not torch.equal(before, pol.extras.run_kick[2].weight)
+    saved = opt.state_dict()
+    opt2 = make_optimizer(pol, cfg)
+    ensure_run_kick_group(opt2, pol, cfg)
+    opt2.load_state_dict(saved)                                     # a 4-group checkpoint reloads

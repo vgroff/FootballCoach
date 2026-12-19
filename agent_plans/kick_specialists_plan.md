@@ -199,3 +199,13 @@ iteration ~2000 episodes per specialist + baseline ~10 min.
 - Passer progress shaping (user): completed passes + 0.5 x clip(metres gained toward the goal centre / 20 m,
   -0.4, 1); value_gain_clip 0.5 -> 0.25; goal_with_teammate 2.0 -> 3.0 (user). Run 7 = --resume
   checkpoints/specialists_run6/latest.pt.
+- Kick-conditioned teammate run (user, 2026-12-19), opt-in `run_kick_conditioned` (off; use at the next
+  restart). Before: the run is chosen from the takeover state only, with noise independent of the kick's
+  (~7.5 deg sideways), so B runs to where the kick is EXPECTED to go. Now (when on): SpecialistExtras.run_kick,
+  an MLP on [runner trunk h, sampled + mean kick direction (3D, so elevation), power, spin (topspin /
+  sidespin) in the runner's frame] -> turn of the run direction + run-duration logit shift; last layer
+  zero-init (a warm start acts exactly as before), own Adam group run_kick_lr 3e-4. The features are stored at
+  act time so the update sees the same inputs. Resume from a head-less checkpoint: 3-group optimizer state
+  loads, then the 4th group is added. Tests: log-prob agreement, zero-init equivalence, the run responds to
+  the kick, resume. Smoke: one iteration resumed from run 7 with 1 worker. Also new in the log:
+  run_duration_s mean / p90 (passer / wildcard).
