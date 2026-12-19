@@ -188,3 +188,15 @@ def test_selector_choice_is_the_best_outcome_and_needs_a_teammate_for_a_run(real
     assert all(SPECIALISTS[int(c)] == "shooter" for c in lab["choice"])
     e, _, _ = teacher.policies["shooter"]._forward(alone)
     torch.testing.assert_close(lab["kick_direction"], e.kick_direction.detach().cpu(), rtol=0, atol=1e-6)
+
+
+def test_refit_gate_bound_can_follow_the_ppo_edge_band():
+    from footballcoach.ai.ppo.distill_pretrain import gate_target_bound
+    tr = SimpleNamespace(gate_logit_edge_p=0.003)
+    assert gate_target_bound(tr, "edge_p") == 0.003
+    assert gate_target_bound(tr, 0.01) == 0.01
+    assert gate_target_bound(tr, None) == 0.0
+    with pytest.raises(ValueError):
+        gate_target_bound(tr, "edge")
+    from footballcoach.ai.config import load_ai_config
+    assert load_ai_config()["distill_pretrain"]["gate_target_bound_p"] == "edge_p"

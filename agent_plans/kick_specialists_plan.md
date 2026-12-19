@@ -309,4 +309,8 @@ iteration ~2000 episodes per specialist + baseline ~10 min.
   Q_kick head (detached trunk, trained on kick rows' returns), params advantage G - Q_kick with their own
   clipped ratio, gate + rest G - V with theirs; Q_kick - V maps where kicking is undervalued (the gate x kick
   trap). The specialists are this setup (confounded with targeted states). First: an offline estimate of how
-  much gradient variance the gap adds.
+  much gradient variance the gap adds. User: keep as an idea (if PPO picks the kicks up anyway, no worry); run that
+  probe once PPO is running, if there is room (single process).
+- Refit gate bound synced to the PPO edge band (user 2026-12-19): distill_pretrain.gate_target_bound_p =
+  "edge_p" reads ppo.gate_logit_edge_p (0.003). Was 0.001 vs 0.003: the refit's targets (logit 6.9) and its
+  own edge penalty (5.8) disagreed, and PPO started inside its penalty zone.

@@ -311,6 +311,20 @@ def smooth_bernoulli_targets(anchor: dict, eps: float) -> dict:
     return out
 
 
+def gate_target_bound(trainer, setting) -> float:
+    """distill_pretrain.gate_target_bound_p as a number: "edge_p" = PPO's own
+    gate edge band (ppo.gate_logit_edge_p, the same band the refit's and PPO's
+    edge penalty use), so the refit's gate targets and the penalty can never
+    disagree (a tighter target band than the penalty's had the refit pulling the
+    gates out while its own penalty pulled them back, and PPO started inside its
+    penalty zone). null / 0 = off."""
+    if isinstance(setting, str):
+        if setting != "edge_p":
+            raise ValueError(f"distill_pretrain.gate_target_bound_p: a number, null or \"edge_p\" (got {setting!r})")
+        return float(trainer.gate_logit_edge_p)
+    return float(setting or 0.0)
+
+
 def cap_gate_targets(anchor: dict, p_min: float) -> dict:
     """The teachers' four execution-GATE targets (exec_move, sprint, kick,
     tackle_attempt) clamped to |logit| <= logit(1 - p_min), i.e. P in
@@ -1151,7 +1165,7 @@ def distill_pretrain(trainer, phase_id: int, cfg: Optional[dict] = None, checkpo
                                                                          hide_keeper=hide_keeper),
                                               teachers, cfg["counterfactual_kick_only_phases"], bs,
                                               hide_keeper=hide_keeper),
-                    float(cfg["label_smoothing"])), float(cfg.get("gate_target_bound_p") or 0.0))
+                    float(cfg["label_smoothing"])), gate_target_bound(trainer, cfg.get("gate_target_bound_p")))
                 attach_run_targets(d, run_weight, flight_weight)
                 if pass_on:
                     attach_pass_targets(trainer, d, b, pass_coeff, pass_on_ball_weight)
