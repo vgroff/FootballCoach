@@ -69,6 +69,11 @@ class Collector:
             for arm in arms:
                 rec = self._play(arm, seed=seed, rng=random.Random(seed * 7919 + 1), deterministic=True)
                 if rec is None:
+                    if arm not in RUN_ARMS:
+                        # Identical up to the takeover for every arm: a
+                        # non-run arm without a takeover means none of them
+                        # gets one (run arms are None with one attacker).
+                        break
                     continue
                 h = hashlib.sha1(rec["kicker_obs"]["self_feat"].tobytes()).hexdigest()[:16]
                 rows.append({"seed": seed, "arm": arm, "obs_hash": h,

@@ -230,3 +230,12 @@ iteration ~2000 episodes per specialist + baseline ~10 min.
 - CORRECTION: the 126-seed in-training eval set is hard for main_kick (16.7% vs 21.8% on the 1000-seed set),
   which inflated every gap. On 1000 seeds the wildcard alone is +3.9 +- 4.2 (not significant) and the passer
   alone -3.1 +- 4.6 vs main_kick; their value is in the states where they are the right pick.
+- Selector headroom, offline on the 491 paired states (every arm's realised outcome known, 5-fold CV):
+  per-arm offsets +0.05 reward (~1 pt goals, all folds chose wildcard +0.1), per-arm linear recalibration
+  -0.02: the heads' biases barely matter. On the half of states with the smallest top-2 margin v0 still beats
+  always-wildcard (-0.29 vs -0.49). The hindsight ceiling (42%) is inflated by max-of-noisy-draws. A real
+  gain needs a learned selector on much more data -> log_records (user): every training episode saved to
+  out-dir/records/iterN.npz (~15 MB / iteration). Plan: refit with selector v0 now; learned selector offline
+  later, refit again if it wins.
+- Run 10 = resume run 9 with log_records, eval_seeds 300 -> 1000 (the 126-usable set misled), target_kl 0.1;
+  the paired eval now skips a seed once a non-run arm finds no takeover (was replaying every arm).

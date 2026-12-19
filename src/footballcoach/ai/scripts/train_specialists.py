@@ -111,6 +111,37 @@ def _fmt_arms(summary: dict) -> list[str]:
     return lines
 
 
+def save_records(path, recs: list) -> None:
+    """One iteration's training episodes, compressed (config log_records; a
+    learned selector trains on them offline): per episode the arm, the
+    kicker's and (zeros + has_runner = 0 without one) the runner's canonical
+    observations at the takeover, the action's raw samples, and the outcomes."""
+    import numpy as np
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if not recs:
+        return
+    out = {"arm": np.array([r["arm"] for r in recs]), "outcome": np.array([r["outcome"] for r in recs]),
+           "event": np.array([r["event"] for r in recs]),
+           "true_reward": np.array([r["true_reward"] for r in recs], np.float32),
+           "reward": np.array([r["reward"] for r in recs], np.float32),
+           "goal": np.array([r["goal"] for r in recs], bool),
+           "n_attackers": np.array([r["n_attackers"] for r in recs], np.int8),
+           "takeover_s": np.array([r["takeover_s"] for r in recs], np.float32),
+           "has_runner": np.array([r["runner_obs"] is not None for r in recs], bool)}
+    for k in recs[0]["kicker_obs"]:
+        out["kicker_" + k] = np.stack([np.asarray(r["kicker_obs"][k]) for r in recs])
+        ref = out["kicker_" + k][0]
+        out["runner_" + k] = np.stack([np.asarray(r["runner_obs"][k]) if r["runner_obs"] is not None
+                                       else np.zeros_like(ref) for r in recs])
+    for k in ("kick_dir_raw", "kick_power_raw", "kick_spin_raw", "run_dir_raw", "run_duration_raw", "value",
+              "outcome_value", "log_prob"):
+        vals = [np.asarray(r["action"][k], np.float32) if "action" in r and k in r["action"] else None for r in recs]
+        ref = next((v for v in vals if v is not None), None)
+        if ref is not None:
+            out["action_" + k] = np.stack([v if v is not None else np.full_like(ref, np.nan) for v in vals])
+    np.savez_compressed(path, **out)
+
+
 def main(argv=None) -> None:
     from footballcoach.ai.config import load_ai_config
     from footballcoach.ai.specialists import ARMS, SPECIALISTS
@@ -175,6 +206,8 @@ def main(argv=None) -> None:
             states = {n: pols[n].state() for n in SPECIALISTS}
             recs, cstats = pool.collect(states, quotas)
             t_collect = time.time() - t0
+            if cfg.get("log_records", False):
+                save_records(out / "records" / f"iter{it}.npz", recs)
             summ = arm_summary(recs)
             upd = {}
             for n in SPECIALISTS:

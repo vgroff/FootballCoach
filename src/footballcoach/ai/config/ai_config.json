@@ -901,6 +901,8 @@
     "init_run_duration_std": 0.5,
     "run_kick_conditioned": true,
     "skip_offside_runner": true,
+    "log_records": true,
+    "_comment_log_records": "2026-12-19 (user): save every training episode (takeover obs, arm, action, outcomes) to out-dir/records/iterN.npz for an offline learned selector.",
     "_comment_skip_offside_runner": "2026-12-19 (user): no takeover at a decision where the teammate is in an offside position (engine.offside.is_offside_position; judged at the kick, so a pass to him would be offside). All arms, so paired evals stay paired. Off: takeovers anywhere (offside passes then cost the passer -0.4). Probe (run 7 passer, 200 episodes each): off -> teammate offside at 22% of takeovers (0% of those passes completed: it had learned not to pass), completed 35%; on -> 0%, completed 43.5%, ~1.2 skipped decisions per episode.",
     "run_kick_lr": 0.0003,
     "_comment_run_kick_conditioned": "Opt-in (2026-12-19, user): passer / wildcard teammate run sees the ACTUAL sampled kick (policy.SpecialistExtras.run_kick: MLP on [runner trunk, sampled + mean kick direction and power in his frame] -> run-direction turn + duration-logit shift, zero-init, own Adam group run_kick_lr). Off: the run is chosen from the state only, independent of the kick noise (~7.5 deg sideways). A resume from a checkpoint without the head starts it at zero (exactly the old behaviour).",
@@ -931,7 +933,7 @@
     "target_kl": 0.1,
     "_comment_target_kl": "0.05 -> 0.1 2026-12-19 (user): early stop (epoch-mean KL > 1.5 x target) fired 3 times in 37 iterations of run 9, all passer (the only arm with the run_kick group at 10x lr; untested whether that is the cause). 0.15 still catches a real blow-up (the pre-fix updates hit 0.1-0.17 within a few minibatches).",
     "eval_every": 5,
-    "eval_seeds": 300,
+    "eval_seeds": 1000,
     "eval_seed_base": 71000,
     "_comment_train": "PPO per specialist on its own samples: advantage = reward - value (one decision per episode), normalised per specialist batch; outcome_value regresses the trial's actual attacker reward (selector input). eval_every: paired eval on fixed seeds (same takeover state for every arm, specialists at their mean action)."
   }
