@@ -899,7 +899,7 @@
     "init_kick_spin_std": 0.6,
     "init_run_dir_deg": 20.0,
     "init_run_duration_std": 0.5,
-    "run_kick_conditioned": false,
+    "run_kick_conditioned": true,
     "run_kick_lr": 0.0003,
     "_comment_run_kick_conditioned": "Opt-in (2026-12-19, user): passer / wildcard teammate run sees the ACTUAL sampled kick (policy.SpecialistExtras.run_kick: MLP on [runner trunk, sampled + mean kick direction and power in his frame] -> run-direction turn + duration-logit shift, zero-init, own Adam group run_kick_lr). Off: the run is chosen from the state only, independent of the kick noise (~7.5 deg sideways). A resume from a checkpoint without the head starts it at zero (exactly the old behaviour).",
     "_comment_init": "Loose starting spreads (user: very loose, allowed to sharpen relatively quickly via spread_lr). Untested numbers.",
