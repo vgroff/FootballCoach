@@ -267,6 +267,10 @@ iteration ~2000 episodes per specialist + baseline ~10 min.
 - Run 11 started 2026-12-19 17:21 from run 10 iter97 (workers 16 -> 24, DarkAges off; 77% CPU, 8.3 GB free).
   Last trend check: iteration 96 (iterations 66-96: passer completed +0.63 +- 0.49 / 10 it, shooter goals
   +0.48 +- 0.32, wildcard flat within noise). Spreads at 96: sideways 4.6-5.1 deg (main 3.0), still shrinking.
+  Trend check at iteration 116 (iterations 86-116, per 10 it, +-2 SE): passer completed +0.41 +- 0.43 (flat,
+  mean 51.7%), passer goals -0.32 +- 0.31 (slight decline), wildcard goals +0.38 +- 0.52 (flat), shooter goals
+  +0.67 +- 0.33 (still moving), main_kick control flat. Spreads at 116: sideways 4.2 / 4.7 / 4.3 deg
+  (shooter / passer / wildcard; main 3.0), still shrinking slowly. Decision: keep training (shooter moving).
 - Kick-gate exploration at the PPO restart (user 2026-12-19: "reset the kick gate to ~0.1-0.9 so it can learn
   to use the new kicks"). Aim agreed: the refit improves kicks mostly at passer / wildcard states, mid-play
   where the main gate rarely fires (floor 1e-3), so PPO would rarely sample them. Against a 0.1 floor
