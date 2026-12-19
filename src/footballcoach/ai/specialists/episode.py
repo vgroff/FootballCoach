@@ -9,6 +9,7 @@ trial's terminal outcome.
 """
 from __future__ import annotations
 
+import math
 import random
 from dataclasses import dataclass, field
 from typing import Callable, Optional
@@ -95,8 +96,26 @@ def shooter_event(state: EpisodeState, final_outcome: str, end_tick: int, attack
     return "none"
 
 
-def shooter_reward(event: str, cfg: dict) -> float:
-    return float(cfg["shooter"].get(event, 0.0))
+def end_line_miss_m(ball_position, pitch) -> float:
+    """How far a ball that went over the end line missed the goal frame: the
+    distance from the frame (outside a post and / or over the bar) where it
+    crossed. Read from the ball at the trial's last tick, which ends on the
+    tick the whole ball is over the line (so within one tick of the crossing)."""
+    dy = max(0.0, abs(float(ball_position.y)) - pitch.goal_width_m / 2.0)
+    dz = max(0.0, float(ball_position.z) - pitch.goal_height_m)
+    return math.hypot(dy, dz)
+
+
+def shooter_reward(event: str, cfg: dict, miss_m: Optional[float] = None) -> float:
+    """The event's reward, plus for an end-line miss a near-miss bonus that
+    falls linearly from near_miss_max at the frame to 0 at near_miss_m
+    (user 2026-12-19: just missing should pay well above a save)."""
+    s = cfg["shooter"]
+    r = float(s.get(event, 0.0))
+    if event == "end_line" and miss_m is not None:
+        scale = float(s.get("near_miss_m", 2.0))
+        r += float(s.get("near_miss_max", 0.0)) * max(0.0, 1.0 - miss_m / scale)
+    return r
 
 
 # Shooter-rule event -> the passer's pass result.
@@ -313,7 +332,9 @@ def run_episode(env, main_sample_fn: Callable, policies: dict, choose_arm: Calla
     ev = shooter_event(state, outcome, end_tick, attacking_team, players, dt, cfg)
     p_reward, p_parts = passer_reward(state, ev, outcome, end_tick, cfg["rewards"])
     rec["event"] = ev
-    rec["shooter_reward"] = shooter_reward(ev, cfg["rewards"])
+    miss_m = end_line_miss_m(final_match.ball.position, final_match.pitch) if ev == "end_line" else None
+    rec["miss_m"] = miss_m
+    rec["shooter_reward"] = shooter_reward(ev, cfg["rewards"], miss_m)
     rec["passer_reward"] = p_reward
     rec["pass_result"] = p_parts["result"]
     rec["pass_value_gain"] = p_parts["value_gain"]

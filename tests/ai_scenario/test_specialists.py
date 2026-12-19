@@ -14,7 +14,8 @@ from footballcoach.ai.config import load_ai_config
 from footballcoach.ai.curriculum.envs import build_role_env
 from footballcoach.ai.curriculum.phases import PHASE_2_1V2
 from footballcoach.ai.specialists import ARMS, RUN_ARMS, SPECIALISTS
-from footballcoach.ai.specialists.episode import EpisodeState, Takeover, Touch, passer_reward, run_episode, shooter_event
+from footballcoach.ai.specialists.episode import (EpisodeState, Takeover, Touch, end_line_miss_m, passer_reward,
+                                                  run_episode, shooter_event, shooter_reward)
 from footballcoach.ai.specialists.learner import arm_summary, eval_summary, make_optimizer, ppo_update
 from footballcoach.ai.specialists.policy import specialists_from_trainer
 from footballcoach.entities.player import Team
@@ -62,6 +63,26 @@ def test_shooter_event_without_a_kick_is_no_kick():
     st = _state([])
     st.takeover.kick_tick = None
     assert shooter_event(st, "goal", 120, Team.LEFT, _players(), DT, _cfg()) == "no_kick"
+
+
+def test_end_line_miss_distance_is_from_the_frame():
+    from footballcoach.mathutils import Vector3
+    pitch = SimpleNamespace(goal_width_m=7.32, goal_height_m=2.44)
+    assert end_line_miss_m(Vector3(52.6, 3.66 + 0.5, 0.2), pitch) == pytest.approx(0.5)     # wide of a post
+    assert end_line_miss_m(Vector3(52.6, -1.0, 2.44 + 0.3), pitch) == pytest.approx(0.3)    # over the bar
+    assert end_line_miss_m(Vector3(52.6, 3.66 + 0.3, 2.44 + 0.4), pitch) == pytest.approx(0.5)  # over the corner
+
+
+def test_shooter_rewards_put_a_goal_far_above_a_near_miss_and_a_save():
+    r = _cfg()["rewards"]
+    s = r["shooter"]
+    near = shooter_reward("end_line", r, 0.0)
+    assert near == pytest.approx(s["end_line"] + s["near_miss_max"])
+    assert shooter_reward("end_line", r, s["near_miss_m"]) == pytest.approx(s["end_line"])
+    assert shooter_reward("end_line", r, 10.0) == pytest.approx(s["end_line"])
+    assert s["end_line"] < shooter_reward("end_line", r, 1.0) < near
+    goal, save = shooter_reward("goal", r), shooter_reward("save", r)
+    assert goal >= 4 * near and near > save > shooter_reward("blocked", r) > shooter_reward("pass", r) > shooter_reward("self", r)
 
 
 def _passer(st, outcome, end):

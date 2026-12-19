@@ -143,6 +143,10 @@ def arm_summary(records: list) -> dict:
             "pass_results": {k: round(100.0 * v / n, 1) for k, v in
                              collections.Counter(r.get("pass_result", "?") for r in rs).most_common()},
         }
+        misses = [r["miss_m"] for r in rs if r.get("miss_m") is not None]
+        if misses:
+            out[arm]["end_line_miss_m_median"] = float(np.median(misses))
+            out[arm]["end_line_within_1m_pct"] = 100.0 * sum(m <= 1.0 for m in misses) / n
         gains = [r["pass_raw_value_gain"] for r in rs if r.get("pass_raw_value_gain") is not None]
         if gains:
             out[arm]["pass_raw_value_gain"] = float(np.mean(gains))

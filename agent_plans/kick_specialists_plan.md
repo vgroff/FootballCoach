@@ -177,3 +177,12 @@ iteration ~2000 episodes per specialist + baseline ~10 min.
   3 minutes in favour of a warm start (user): run 4 = --resume checkpoints/specialists_run2/iter14.pt into
   checkpoints/specialists_run4 with takeover_prob 0.05, from iteration 15 (01:51). Value heads were fitted
   on early-takeover states, so expect a short dip in their explained variance.
+- Run 4, iterations 15-23: shooter saves 36% -> 41% with direct goals flat at ~11%: save +0.3 out-earned
+  goals (0.4 x 0.3 vs 0.11 x 1.0). Paired eval at 20 (117 seeds): wildcard 19.7%, shooter 18.8%, main_kick
+  16.2%, passer 13.7% goals (+-3.5).
+- Rewards v2 (user: do the job, goals need a big reward; my call on values, untested): shooter goal 1.0,
+  over the end line untouched 0.2 x (1 - miss / 2 m) (miss = distance outside the frame where it crossed,
+  episode.end_line_miss_m; no outside-of-post physics exists), save 0.05, nothing in the window -0.2, others
+  unchanged. Passer goal_with_teammate 1.0 -> 2.0. Wildcard unchanged (the PPO table: goal +4). Probe with
+  run 4's shooter: 35 / 250 shots over the end line, median miss 3.0 m, 8 within 2 m, none within 0.7 m.
+- Run 5: --resume checkpoints/specialists_run4/latest.pt into checkpoints/specialists_run5 with rewards v2.
