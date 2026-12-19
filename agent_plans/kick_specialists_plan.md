@@ -292,3 +292,9 @@ iteration ~2000 episodes per specialist + baseline ~10 min.
   < 0.6 cf) and value R2 / explained variance, then PPO from its checkpoint_pretrained.pt in a fresh run dir
   with no further reset. Order: specialists flat -> selector refit -> end-to-end gate -> softening sweep ->
   value refit -> PPO.
+- Gates at the PPO restart (user 2026-12-19: slow sharpening for every gate / head; asked whether the edge
+  penalty means much stronger Bernoulli entropy). Answer: no, entropy's gradient vanishes at saturation
+  (knowledge.md "sharpen slowly"). Plan (untested combination of measured knobs): selector refit with
+  gate_target_bound_p 0.001 -> 0.01 (all four gates; clamp sweep run101: free down to 1e-2, cliff 3e-2), PPO
+  with gate_logit_edge_p 0.003 -> 0.01 and a larger coef (0.001 holds 13-21% outside the band, flat over
+  run111); re-check the 0.01 clamp's play cost on the refit network first; kick temperature sweep on top.

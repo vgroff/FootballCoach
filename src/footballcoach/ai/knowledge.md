@@ -1393,9 +1393,11 @@ instead of leaving it as a rules-only/reward-only computation.
 
 ### Design principle: sharpen slowly, explore where the policy will not go on its own (user + agent, 2026-12-19)
 
-Football here is chaotic, discontinuous and high-dimensional: a goal is a narrow region of kick space
-(direction x elevation x power x spin, from this exact state), and right next to it are saves, blocks and
-misses. Good kicks usually EXIST in a state; the question is whether training can still find them.
+Applies to EVERY stochastic head: the four execution gates (exec_move, sprint, kick, tackle_attempt), move
+direction, kick direction / power / spin, and the decision heads. Football here is chaotic, discontinuous and
+high-dimensional; the kick is the sharpest case: a goal is a narrow region of kick space (direction x
+elevation x power x spin, from this exact state), and right next to it are saves, blocks and misses. Good
+actions usually EXIST in a state; the question is whether training can still find them.
 
 **How it goes wrong (seen repeatedly in this project):**
 - *Sharp and wrong.* Once a head is confident, on-policy PPO only gets gradient near its current mean; in a
@@ -1410,6 +1412,17 @@ misses. Good kicks usually EXIST in a state; the question is whether training ca
   action pays (hence the gate edge penalty, bc.gate_logit_edge_penalty).
 - *Hard clamps freeze, not slow.* run109's kick-spread clamp gave zero gradient and froze the spread
   (kick_dir_log_kappa comments in ai_config.json); move_dir kappa ran 133 -> 470 in run 304 (see the move_dir kappa section).
+
+- *Entropy is the wrong lever for saturated Bernoulli gates.* The entropy bonus's gradient on a gate logit
+  l is -p(1-p) l ~ |l| e^-|l|: strongest at p ~ 0.2-0.8 (live decisions, where blurring costs play), vanishing
+  exactly where saturation happens. Raising it blurs the live gates and still cannot rescue one at -20. On the
+  continuous heads, escalating per-head entropy weights (kick_power 8 -> 24 -> 30) only ever slowed
+  sharpening temporarily (ai_config.json comments). Use logit-space pressure instead: the gate edge penalty
+  (hinge outside +-logit(1-p), growing with distance), refit gate targets capped (distill
+  gate_target_bound_p), temperature resets (--reset-bernoullis), or a small L2 on the gate logits if a brake
+  everywhere, not just at the edges, is wanted. Measured: all-gate clamp at p = 1e-2 cost no play (run101),
+  cliff at 3e-2; run111 had 13-21% of rows outside [0.003, 0.997] for exec_move / sprint / kick, flat over the
+  run at edge coef 0.001 (the penalty holds the line, does not pull them back).
 
 **What to do:**
 - Let spreads and gates sharpen slowly and from the data (spread learning rates, per-head entropy weights,
