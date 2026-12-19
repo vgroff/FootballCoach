@@ -255,3 +255,12 @@ iteration ~2000 episodes per specialist + baseline ~10 min.
 - Run 10 started 2026-12-19 15:53 from run 9 iter89 (log_records on; ~6.4 MB of records per iteration,
   ~5.3k episodes). Refit config set (teachers run111 ckpt16, selector_teacher run10 iter90), not launched:
   one training job at a time.
+- 2026-12-19 17:20, trend over runs 9-10 (iterations 36-96, same settings; slope per 10 iterations, +-2 SE with
+  a lag-1 autocorrelation correction): passer completed +0.91 +- 0.21 pts (46.6 -> 50.8%), intercepted -0.57
+  +- 0.17, shaped reward +0.018 +- 0.005, but passer GOALS flat (+0.05 +- 0.13, ~17.6%); wildcard goals +0.37
+  +- 0.17 (21.8 -> 23.5%), teammate touched +0.72 +- 0.19; shooter goals +0.46 +- 0.14 (14.1 -> 16.3%).
+  main_kick (the frozen network, same state distribution) flat at ~22.8%: the gains are the specialists'.
+  CORRECTION: "training numbers flat since ~iteration 45" (said earlier) was wrong; the improvement is slow
+  (~0.4-0.9 pts per 10 iterations) but significant everywhere except passer goals.
+  Decision (user): keep training the specialists while they still move; refit (config ready) waits. Stop rule
+  (mine): the slopes over the last ~30 iterations within noise of zero.
