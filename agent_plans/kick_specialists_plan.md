@@ -284,3 +284,11 @@ iteration ~2000 episodes per specialist + baseline ~10 min.
   0.27 / 0.32 / 0.39. A temperature lifts the middle, not just the floor (S=0.5 to get the 5th pct to 0.02
   makes the median 10x). Plan: free-play sweep S in {1, 0.8, 0.7, 0.6} on the refit network (batched
   evals), start PPO at the softest S with little cost; 0.8 (median 0.02) is the prior. No new code needed.
+- Value refit before PPO (user 2026-12-19): the distill refit fits the value head to the refit student's own
+  returns, but the kick-gate softening changes the policy again. So, after the softening sweep picks S: one
+  launch `train.py --checkpoint <refit ckpt> --reset-bernoullis --bernoulli-scale-kick S
+  --bernoulli-scale-{exec-move,sprint,tackle} 1.0 --ppg-refit-only` (value fit on rollouts of the SOFTENED
+  policy, KL-anchored; resets apply at load, before the refit). Check the refit KL gate (fresh KL < 0.3 real /
+  < 0.6 cf) and value R2 / explained variance, then PPO from its checkpoint_pretrained.pt in a fresh run dir
+  with no further reset. Order: specialists flat -> selector refit -> end-to-end gate -> softening sweep ->
+  value refit -> PPO.
