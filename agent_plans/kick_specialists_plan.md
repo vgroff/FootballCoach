@@ -299,7 +299,8 @@ iteration ~2000 episodes per specialist + baseline ~10 min.
   gate_target_bound_p 0.001 -> 0.01 (all four gates; clamp sweep run101: free down to 1e-2, cliff 3e-2), PPO
   with gate_logit_edge_p 0.003 -> 0.01 and a larger coef (0.001 holds 13-21% outside the band, flat over
   run111); re-check the 0.01 clamp's play cost on the refit network first; kick temperature sweep on top.
-- IDEA, not scheduled (user 2026-12-19): kick-conditioned baseline in PPO. Already: kick dir / power / spin
+- PRIORITY after the PPO restart (user 2026-12-19: "has to be useful... should be a priority"; was an
+  unscheduled idea): kick-conditioned baseline in PPO. Already: kick dir / power / spin
   log-probs count only where the kick gate fired (action_sampling kick_mask). Not done: one advantage
   (G - V(s)) and one JOINT clipped ratio for every head (ppo_update ~1116). For the kick params, baseline
   Q_kick(s) = value given a kick fires now is still unbiased and removes the zero-mean noise term
@@ -314,3 +315,13 @@ iteration ~2000 episodes per specialist + baseline ~10 min.
 - Refit gate bound synced to the PPO edge band (user 2026-12-19): distill_pretrain.gate_target_bound_p =
   "edge_p" reads ppo.gate_logit_edge_p (0.003). Was 0.001 vs 0.003: the refit's targets (logit 6.9) and its
   own edge penalty (5.8) disagreed, and PPO started inside its penalty zone.
+- Kick-conditioned baseline, the stronger argument (agent, 2026-12-19, reasoning, unmeasured): beyond the
+  zero-mean noise, the JOINT clipped ratio lets the gate starve the kick params: where kicking now is worse
+  than the alternative, every sampled kick has A < 0; the cheapest way to lower the joint probability is
+  P(kick); once the joint ratio clips at 1 - eps the params get zero gradient from that row (mirror case for
+  A > 0). So the kick heads learn least where |Q_kick - V| is largest, and "this kick was bad" is credited to
+  kicking. Also a big offset inflates the advantage std, shrinking real kick-quality differences after
+  normalisation. Probe (single process, once PPO runs): (1) share of kick-param gradient variance from
+  (Q_kick - V); (2) on kick rows during an update, the fraction where the joint ratio clips but the
+  kick-param ratio alone would not (direct evidence of starvation). If (2) is large: build the factored
+  version (Q_kick head on a detached trunk, kick params with their own advantage G - Q_kick and own clip).
