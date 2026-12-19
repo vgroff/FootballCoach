@@ -267,3 +267,11 @@ iteration ~2000 episodes per specialist + baseline ~10 min.
 - Run 11 started 2026-12-19 17:21 from run 10 iter97 (workers 16 -> 24, DarkAges off; 77% CPU, 8.3 GB free).
   Last trend check: iteration 96 (iterations 66-96: passer completed +0.63 +- 0.49 / 10 it, shooter goals
   +0.48 +- 0.32, wildcard flat within noise). Spreads at 96: sideways 4.6-5.1 deg (main 3.0), still shrinking.
+- Kick-gate exploration at the PPO restart (user 2026-12-19: "reset the kick gate to ~0.1-0.9 so it can learn
+  to use the new kicks"). Aim agreed: the refit improves kicks mostly at passer / wildcard states, mid-play
+  where the main gate rarely fires (floor 1e-3), so PPO would rarely sample them. Against a 0.1 floor
+  (measured, not a guess): decisions every 0.25 s, so P = 0.1 per decision = our takeover hazard, i.e. the
+  main_kick arm (21-23% goals vs 37-41% for main's own timing on the same states). Plan: after the end-to-end
+  gate, a kick-gate-only floor sweep on the refit network (1e-3 / 3e-3 / 1e-2 / 3e-2 / 0.1, free-play goals),
+  pick the elbow, and start PPO with a kick-gate-only edge penalty at that p (new opt-in per-gate override of
+  ppo.gate_logit_edge_p); optional: a kick-gate temperature (logit compression) in the refit's last cycle.
