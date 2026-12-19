@@ -173,3 +173,7 @@ iteration ~2000 episodes per specialist + baseline ~10 min.
   takeover 0.24 s at 0.3 (a quarter at the very first decision, the spawn layout), 0.72 s at 0.15,
   0.96 s at 0.1, 1.44 s at 0.05 (p90 3.6 s: possession, not the rate, is the ceiling); episodes reaching
   a takeover 95% / 78% / 71% / 49%. Collection ~2x slower at 0.05. Run 3 in checkpoints/specialists_run3.
+- Run 2 actually reached iteration 14 before it was stopped (01:47). Run 3 (fresh, 0.05) was stopped after
+  3 minutes in favour of a warm start (user): run 4 = --resume checkpoints/specialists_run2/iter14.pt into
+  checkpoints/specialists_run4 with takeover_prob 0.05, from iteration 15 (01:51). Value heads were fitted
+  on early-takeover states, so expect a short dip in their explained variance.
