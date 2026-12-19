@@ -186,3 +186,6 @@ iteration ~2000 episodes per specialist + baseline ~10 min.
   unchanged. Passer goal_with_teammate 1.0 -> 2.0. Wildcard unchanged (the PPO table: goal +4). Probe with
   run 4's shooter: 35 / 250 shots over the end line, median miss 3.0 m, 8 within 2 m, none within 0.7 m.
 - Run 5: --resume checkpoints/specialists_run4/latest.pt into checkpoints/specialists_run5 with rewards v2.
+- Iteration time at 0.05: ~16 min (12,300 episodes played per 5,300 kept, 57% without a takeover; 12.7
+  episodes / s on 12 workers, CPU ~50%). Run 5 stopped before its first iteration; run 6 = --resume
+  checkpoints/specialists_run4/latest.pt (iteration 23) with rewards v2, takeover_prob 0.08, 16 workers (user).
