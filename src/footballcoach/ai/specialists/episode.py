@@ -48,6 +48,7 @@ class Takeover:
     # (pass shaping: progress toward goal).
     kick_xy: Optional[tuple] = None
     goal_xy: Optional[tuple] = None
+    runner_offside_m: Optional[float] = None   # teammate's distance beyond the offside line at the takeover (> 0 offside)
 
 
 @dataclass
@@ -56,6 +57,7 @@ class EpisodeState:
     touches: list = field(default_factory=list)
     takeover: Optional[Takeover] = None
     eligible_decisions: int = 0
+    offside_skips: int = 0                # decisions skipped: teammate in an offside position
 
 
 def _install_touch_log(match, state: EpisodeState) -> None:
@@ -225,6 +227,8 @@ def run_episode(env, main_sample_fn: Callable, policies: dict, choose_arm: Calla
     state = EpisodeState(arm=arm)
     _install_touch_log(match, state)
     takeover_prob = float(cfg.get("takeover_prob", 0.3))
+    skip_offside_runner = bool(cfg.get("skip_offside_runner", False))
+    from footballcoach.engine.offside import is_offside_position, offside_line_distance
     attacking_team = env._attacking_team
     from footballcoach.actions import opponent_goal_centre
     goal_c = opponent_goal_centre(match.pitch, attacking_team)
@@ -266,11 +270,20 @@ def run_episode(env, main_sample_fn: Callable, policies: dict, choose_arm: Calla
                 return
             if match.ball.possessed_by != pid:
                 return
+            others = [a for a in attackers if a != pid]
+            runner_id = others[0] if others else None
+            if skip_offside_runner and runner_id is not None:
+                # No takeover while the teammate is in an offside position
+                # (user 2026-12-19: teaching a pass to an offside teammate is
+                # pointless). Every arm, so paired evals stay paired; the
+                # trial carries on and a later decision can qualify.
+                runner_p = match.player_by_id(runner_id)
+                if is_offside_position(runner_p, match.players, match.ball.position.x, match.pitch.half_length):
+                    state.offside_skips += 1
+                    return
             state.eligible_decisions += 1
             if rng.random() >= takeover_prob:
                 return
-            others = [a for a in attackers if a != pid]
-            runner_id = others[0] if others else None
             kicker_obs_t = player.ai._pending_obs_dict
             runner_obs_t = None
             if runner_id is not None:
@@ -306,6 +319,8 @@ def run_episode(env, main_sample_fn: Callable, policies: dict, choose_arm: Calla
                 kicker_value=last_value.get(pid),
                 kick_xy=(float(match.ball.position.x), float(match.ball.position.y)),
                 goal_xy=(float(goal_c.x), float(goal_c.y)),
+                runner_offside_m=(None if runner_id is None else float(offside_line_distance(
+                    match.player_by_id(runner_id), match.players, match.ball.position.x, match.pitch.half_length))),
             )
             if action is not None and "run_direction" in action:
                 tk.run_until_tick = match.tick_index + int(round(action["run_duration_s"] / dt))
@@ -365,6 +380,8 @@ def run_episode(env, main_sample_fn: Callable, policies: dict, choose_arm: Calla
     rec["pass_raw_value_gain"] = p_parts.get("raw_value_gain")
     rec["pass_progress_m"] = p_parts.get("progress_m")
     rec["teammate_touched"] = p_parts["touched"]
+    rec["runner_offside_m"] = state.takeover.runner_offside_m
+    rec["offside_skips"] = state.offside_skips
     rec["kicker_value"] = state.takeover.kicker_value
     rec["recv_value"] = state.takeover.recv_value
     rec["reward"] = {"shooter": rec["shooter_reward"], "passer": p_reward}.get(arm, float(true_reward))

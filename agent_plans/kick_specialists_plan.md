@@ -209,3 +209,11 @@ iteration ~2000 episodes per specialist + baseline ~10 min.
   loads, then the 4th group is added. Tests: log-prob agreement, zero-init equivalence, the run responds to
   the kick, resume. Smoke: one iteration resumed from run 7 with 1 worker. Also new in the log:
   run_duration_s mean / p90 (passer / wildcard).
+- Run 8 (06:32): run 7 iteration 34 resumed with run_kick_conditioned on. Spread probe (run 7, 150 paired
+  takeover states, same noise draws): shooter mean action vs x1 equal (14.7% vs 14.0% direct goals); x1.5
+  8.7%, x2 7.3% (own reward -0.056 +- 0.050, -0.077 +- 0.056 vs x1): loosening the shooter is NOT free.
+  Passer: all within noise (mean +0.10 +- 0.18; x2 -0.09 +- 0.15, completed 34% -> 25%). Kept as is (user).
+- skip_offside_runner (user): no takeover while the teammate is in an offside position, all arms (pairing).
+  Probe (run 7 passer, 200 episodes each): off -> teammate offside at 22% of takeovers (none of those passes
+  completed; it had learned not to pass there), completed 35%, passer reward +0.20; on -> 0%, 43.5%, +0.30,
+  ~1.2 skipped decisions per episode. takeover_prob 0.08 -> 0.1 to compensate. Run 9 = resume from run 8.

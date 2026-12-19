@@ -157,7 +157,7 @@ def setup():
     from footballcoach.ai.ppo.ppo_trainer import PPOTrainer
     torch.manual_seed(0)
     trainer = PPOTrainer.from_config(device=torch.device("cpu"), inference_only=True)
-    cfg = _cfg(takeover_prob=1.0)
+    cfg = _cfg(takeover_prob=1.0, run_kick_conditioned=False)   # the head-less path; run_kick tests below
     pols = specialists_from_trainer(trainer, cfg, SPECIALISTS)
     for p in pols.values():
         p.set_initial_spreads()
