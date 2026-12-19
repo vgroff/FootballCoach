@@ -261,6 +261,14 @@ class SpecialistPolicy:
         out["log_prob"] = float(lp.reshape(-1)[0])
         return out
 
+    @torch.no_grad()
+    def predict_outcome(self, kicker_obs: dict) -> float:
+        """The outcome-value head's prediction of the trial's actual attacker
+        reward if this specialist takes this takeover (selector v0 input)."""
+        ko = {k: v.unsqueeze(0) for k, v in kicker_obs.items()}
+        _, h, _ = self._forward(ko)
+        return float(self.extras.outcome_value(h.detach()).reshape(-1)[0])
+
     # ------------------------------------------------------------------
     # training (batched, with grad)
 

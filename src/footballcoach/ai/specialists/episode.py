@@ -16,7 +16,7 @@ from typing import Callable, Optional
 
 import numpy as np
 
-from footballcoach.ai.specialists import RUN_ARMS
+from footballcoach.ai.specialists import RUN_ARMS, SPECIALISTS
 
 
 @dataclass
@@ -58,6 +58,8 @@ class EpisodeState:
     takeover: Optional[Takeover] = None
     eligible_decisions: int = 0
     offside_skips: int = 0                # decisions skipped: teammate in an offside position
+    selected: Optional[str] = None        # arm "selector": the specialist it picked
+    selector_scores: Optional[dict] = None
 
 
 def _install_touch_log(match, state: EpisodeState) -> None:
@@ -302,8 +304,17 @@ def run_episode(env, main_sample_fn: Callable, policies: dict, choose_arm: Calla
                 gating.kick_this_tick = True
                 gating.tackle_attempt = False
             elif arm != "main":
-                pol = policies[arm]
-                action = pol.act(kicker_obs_t, runner_obs_t if arm in RUN_ARMS else None,
+                acting = arm
+                if arm == "selector":
+                    # Selector v0: the specialist whose outcome-value head
+                    # predicts the best actual attacker reward from this
+                    # state (run arms only with a teammate).
+                    cands = [n for n in SPECIALISTS if n in policies and (n not in RUN_ARMS or runner_obs_t is not None)]
+                    scores = {n: policies[n].predict_outcome(kicker_obs_t) for n in cands}
+                    acting = max(cands, key=lambda n: scores[n])
+                    state.selected, state.selector_scores = acting, scores
+                pol = policies[acting]
+                action = pol.act(kicker_obs_t, runner_obs_t if acting in RUN_ARMS else None,
                                  deterministic=deterministic)
                 gating.kick_this_tick = True
                 gating.kick_direction = action["kick_direction"]
@@ -380,6 +391,8 @@ def run_episode(env, main_sample_fn: Callable, policies: dict, choose_arm: Calla
     rec["pass_raw_value_gain"] = p_parts.get("raw_value_gain")
     rec["pass_progress_m"] = p_parts.get("progress_m")
     rec["teammate_touched"] = p_parts["touched"]
+    rec["selected"] = state.selected
+    rec["selector_scores"] = state.selector_scores
     rec["runner_offside_m"] = state.takeover.runner_offside_m
     rec["offside_skips"] = state.offside_skips
     rec["kicker_value"] = state.takeover.kicker_value

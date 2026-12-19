@@ -339,3 +339,25 @@ def test_resume_into_a_kick_conditioned_run_adds_its_optimizer_group(setup):
     opt2 = make_optimizer(pol, cfg)
     ensure_run_kick_group(opt2, pol, cfg)
     opt2.load_state_dict(saved)                                     # a 4-group checkpoint reloads
+
+
+def test_selector_plays_exactly_the_specialist_with_the_best_predicted_outcome(setup):
+    trainer, pols, cfg = setup
+    with torch.no_grad():                      # make the outcome-value heads disagree
+        for i, n in enumerate(SPECIALISTS):
+            pols[n].extras.outcome_value[2].bias.fill_(0.1 * i)
+            torch.nn.init.normal_(pols[n].extras.outcome_value[2].weight, std=0.05)
+    seen = set()
+    for seed in (3, 4, 5, 6):
+        rec = _play(trainer, pols, cfg, "selector", seed=seed, deterministic=True)
+        if rec is None:
+            continue
+        scores = rec["selector_scores"]
+        assert rec["selected"] == max(scores, key=scores.get)
+        seen.add(rec["selected"])
+        mate = _play(trainer, pols, cfg, rec["selected"], seed=seed, deterministic=True)
+        for k in ("outcome", "event", "kicked", "takeover_s", "true_reward"):
+            assert rec[k] == mate[k], k
+        np.testing.assert_array_equal(rec["kicker_obs"]["self_feat"], mate["kicker_obs"]["self_feat"])
+        np.testing.assert_allclose(rec["action"]["kick_dir_raw"], mate["action"]["kick_dir_raw"])
+    assert seen
