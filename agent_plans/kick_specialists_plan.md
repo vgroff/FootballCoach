@@ -166,3 +166,10 @@ iteration ~2000 episodes per specialist + baseline ~10 min.
   39%). run_duration_init_frac 0.4 -> 0.08; longer runs must now be learned where they pay.
 - Passer reward v2 (above) replaces the sparse goal-only reward.
 - Run 2: fresh dir checkpoints/specialists_run2, same frozen checkpoint (run111/checkpoint16).
+- Run 2 (00:05-01:2x, 9 iterations): passer completed passes 30% -> 39%, intercepted 57% -> 40%, goals
+  flat; shooter direct goals 1.9% -> 3.6% but passes 31% -> 15% and its episodes' goal rate 14% -> 9%
+  (saves +0.3 beat passes -0.4); wildcard flat. Stopped for the takeover change below.
+- takeover_prob 0.3 -> 0.05 (user: the game barely develops). Probe, 150 episodes per setting: median
+  takeover 0.24 s at 0.3 (a quarter at the very first decision, the spawn layout), 0.72 s at 0.15,
+  0.96 s at 0.1, 1.44 s at 0.05 (p90 3.6 s: possession, not the rate, is the ceiling); episodes reaching
+  a takeover 95% / 78% / 71% / 49%. Collection ~2x slower at 0.05. Run 3 in checkpoints/specialists_run3.

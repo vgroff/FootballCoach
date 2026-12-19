@@ -886,7 +886,8 @@
   },
   "specialists": {
     "_comment": "Kick specialists (agent_plans/kick_specialists_plan.md, user 2026-12-18): shooter / passer / wildcard copies of the main checkpoint trained by one-decision PPO episodes (scripts/train_specialists.py) on states the FROZEN main network reaches; nothing here affects normal training. takeover_prob: chance per decision of an attacker on the ball that the episode's arm takes over (once per episode). arm_shares: episodes per arm per iteration, relative (main_kick = the main network forced to kick at the same moment with its own kick heads, the kick-quality baseline; main = left alone).",
-    "takeover_prob": 0.3,
+    "takeover_prob": 0.05,
+    "_comment_takeover_prob": "0.3 -> 0.05 2026-12-19 (user): at 0.3 a quarter of takeovers were the first decision (spawn layout), median 0.24 s; at 0.05 median 1.44 s, p90 3.6 s, but only ~49% of episodes reach a takeover (collection ~2x slower). 150-episode probe per setting.",
     "resolve_max_s": 4.0,
     "goal_after_deflection_s": 1.0,
     "run_max_s": 3.0,
