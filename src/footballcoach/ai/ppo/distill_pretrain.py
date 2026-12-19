@@ -55,6 +55,17 @@ DEFAULTS = {"counterfactual": True, "counterfactual_weight": 1.0, "kl_coef": 5.0
             "teacher_hide_attacking_keeper": False, "gate_target_bound_p": 0.0}
 
 
+def kl_globals(trainer) -> dict:
+    """The student's own (detached) spreads for the means-only KL. The kick
+    spin head is in it only with ``trainer._distill_fit_kick_spin`` (config
+    selector_teacher.fit_kick_spin) and a live spin head: before that, every
+    refit left spin out of the KL (no kick_spin_log_std -> zero spin term)."""
+    keys = _SPREAD_KEYS
+    if getattr(trainer, "_distill_fit_kick_spin", False) and not getattr(trainer, "_kick_spin_frozen", True):
+        keys = keys + ("kick_spin_log_std",)
+    return {k: getattr(trainer.execution_net, k).detach() for k in keys}
+
+
 def hide_attacking_keeper(obs: dict) -> dict:
     """``obs`` as if the attacking side's goalkeeper were not on the pitch: his
     other-player slot (a goalkeeper attacking +x -- Team.LEFT, the attacking
@@ -136,7 +147,8 @@ def kick_only_counterfactuals(trainer, data: dict, anchor: dict, teachers: dict,
     return out
 
 
-_DATA_TENSORS = ("returns", "target_phase", "value_w", "kl_w", "is_cf", "bc_w", "bc_labels", "bc_pass", "bc_run")
+_DATA_TENSORS = ("returns", "target_phase", "value_w", "kl_w", "is_cf", "bc_w", "bc_labels", "bc_pass", "bc_run",
+                 "bc_kick")
 _DATA_DICTS = ("obs", "anchor", "actions")
 
 
@@ -252,6 +264,8 @@ def build_copies(obs: dict, returns: torch.Tensor, phases: tuple[int, int], coun
         "bc_pass": torch.zeros(total),
         # 1 = an off-ball run taught through the KL (attach_run_targets).
         "bc_run": torch.zeros(total),
+        # 1 = a selector-teacher kick row (specialists/refit.attach_selector_targets).
+        "bc_kick": torch.zeros(total),
     }
 
 
@@ -383,6 +397,14 @@ def role_bc_loss(trainer, d, e, mb: dict, label_smoothing: float) -> tuple[torch
     return train, logged
 
 
+def taught_rows(mb: dict) -> torch.Tensor:
+    """(N,) bool: rows whose anchor carries a taught label (run, pass or
+    selector kick) rather than only the network teacher. ``bc_kick`` may be
+    absent (data built before the selector teacher)."""
+    t = (mb["bc_run"] > 0) | (mb["bc_pass"] > 0)
+    return t | (mb["bc_kick"] > 0) if "bc_kick" in mb else t
+
+
 def minibatch_loss(trainer, mb: dict, ret_std: float, kl_coef: float, value_coef: float,
                    bc_label_smoothing: float = 0.0, taught_row_kl_cap: Optional[float] = None,
                    taught_kl_cap_per_head: bool = False) -> tuple:
@@ -401,20 +423,20 @@ def minibatch_loss(trainer, mb: dict, ret_std: float, kl_coef: float, value_coef
     ~100-nat aim miss no longer shrinks its kick gate's ~3-nat lesson with it
     (agent_plans/passing_2v2.md part 9)."""
     d, e = _student_forward(trainer, mb["obs"])
-    globals_ = {k: getattr(trainer.execution_net, k).detach() for k in _SPREAD_KEYS}
+    globals_ = kl_globals(trainer)
     def _kl(w, **kw):
         return trainer._ppg_kl_penalty(
             d, e, mb["anchor"], globals_, mb["actions"], mb["obs"]["exists_mask"],
             row_weights=w, detach_spread=True, soft_action_weights=True, forward_kl=True, **kw)
     if taught_row_kl_cap and taught_kl_cap_per_head:
         kl, _, _, per_head = _kl(mb["kl_w"], return_per_row=True)
-        taught = (mb["bc_run"] > 0) | (mb["bc_pass"] > 0)
+        taught = taught_rows(mb)
         hw = {k: torch.where(taught, 1.0 / (1.0 + v / float(taught_row_kl_cap)), torch.ones_like(v))
               for k, v in per_head.items()}
         kl_train = _kl(mb["kl_w"], head_row_weights=hw)[0]
     elif taught_row_kl_cap:
         kl, _, per_row, _ = _kl(mb["kl_w"], return_per_row=True)
-        taught = (mb["bc_run"] > 0) | (mb["bc_pass"] > 0)
+        taught = taught_rows(mb)
         w = torch.where(taught, mb["kl_w"] / (1.0 + per_row / float(taught_row_kl_cap)), mb["kl_w"])
         # Normalised by the ORIGINAL weights: a down-weighted row frees nothing for the others.
         kl_train = _kl(w)[0] * w.sum() / mb["kl_w"].sum().clamp(min=1e-12)
@@ -460,6 +482,8 @@ def _slice(data: dict, idx: torch.Tensor, device) -> dict:
         "bc_labels": data["bc_labels"][idx].to(device),
         "bc_pass": data["bc_pass"][idx].to(device),
         "bc_run": data["bc_run"][idx].to(device),
+        # Absent in data built before the selector teacher (older dumps): no kick rows.
+        "bc_kick": (data["bc_kick"][idx] if "bc_kick" in data else torch.zeros(len(idx))).to(device),
     }
 
 
@@ -503,7 +527,8 @@ def group_report(trainer, data: dict, batch_size: int, max_rows: int = 40000, ne
     for pid in sorted(set(data["target_phase"].tolist())):
         for cf in (False, True):
             rows = torch.nonzero((data["target_phase"] == pid) & (data["is_cf"] == cf) & (data["kl_w"] > 0)
-                                 & (data["bc_pass"] == 0) & (data["bc_run"] == 0)).squeeze(-1)
+                                 & (data["bc_pass"] == 0) & (data["bc_run"] == 0)
+                                 & (data.get("bc_kick", torch.zeros_like(data["bc_run"])) == 0)).squeeze(-1)
             if len(rows) == 0:
                 continue
             rows = report_rows(rows, max_rows)
@@ -514,7 +539,7 @@ def group_report(trainer, data: dict, batch_size: int, max_rows: int = 40000, ne
                     idx = rows[s:s + batch_size]
                     mb = _slice(data, idx, trainer.device)
                     d, e = _student_forward(trainer, mb["obs"], nets)
-                    globals_ = {k: getattr(trainer.execution_net, k).detach() for k in _SPREAD_KEYS}
+                    globals_ = kl_globals(trainer)
                     kl, per_head = trainer._ppg_kl_penalty(d, e, mb["anchor"], globals_, mb["actions"], mb["obs"]["exists_mask"],
                                                            detach_spread=True, soft_action_weights=True, forward_kl=True)
                     kls.append(float(kl) * len(idx))
@@ -820,6 +845,31 @@ def pass_report_line(trainer, data: dict, batch_size: int, max_rows: int = 40000
             f"pitch {med(dpitch):.1f} deg  power {med(dp):.3f}  |raw spin| {med(spin):.2f}  aim within 4/5 deg {100 * float(good.float().mean()):.0f}%")
 
 
+def selector_report_line(trainer, data: dict, batch_size: int, max_rows: int = 40000) -> str:
+    """The student against the selector's kick labels (bc_kick rows), no grad:
+    medians of the mean-kick angle (deg) and raw power / spin errors, and the
+    same weighted by the teacher's kick probability (where kicks happen)."""
+    from footballcoach.ai.specialists.refit import kick_label_errors
+    rows = report_rows(torch.nonzero(data["bc_kick"] > 0).squeeze(-1), max_rows)
+    if len(rows) == 0:
+        return "no rows"
+    errs: dict[str, list] = {}
+    pk = []
+    with torch.no_grad():
+        for start in range(0, len(rows), batch_size):
+            mb = _slice(data, rows[start:start + batch_size], trainer.device)
+            _, e = _student_forward(trainer, mb["obs"])
+            for k, v in kick_label_errors(e, mb["anchor"]).items():
+                errs.setdefault(k, []).append(v.cpu())
+            pk.append(mb["actions"]["kick"].reshape(-1).float().cpu())
+    w = torch.cat(pk)
+    out = [f"n={len(rows)} mean P(kick) {float(w.mean()):.3f}"]
+    for k, v in errs.items():
+        v = torch.cat(v)
+        out.append(f"{k} median {float(v.median()):.3f} kick-weighted mean {float((v * w).sum() / w.sum().clamp(min=1e-12)):.3f}")
+    return "; ".join(out)
+
+
 def on_ball_kick_line(trainer, data: dict, batch_size: int, max_rows: int = 40000) -> str:
     """Leakage: P(kick) of the student vs its network teacher on the ball
     carrier's real rows (a teammate present) where the pass teacher wants NO pass."""
@@ -1009,6 +1059,17 @@ def distill_pretrain(trainer, phase_id: int, cfg: Optional[dict] = None, checkpo
     # this weight instead of the BC loss (attach_run_targets).
     run_weight = float(cfg.get("role_bc_kl_weight") or 0.0)
     flight_weight = cfg.get("role_bc_pass_flight_kl_weight")
+    # selector_teacher (null = off, specialists/refit.py): the selector's
+    # specialist kick as the kick heads' label on the ball carrier's rows.
+    selector, sel_cfg = None, cfg.get("selector_teacher")
+    if sel_cfg:
+        from footballcoach.ai.specialists.refit import SelectorTeacher, attach_selector_targets, validate
+        sel_cfg = validate(sel_cfg)
+        selector = SelectorTeacher(sel_cfg["specialists"], sel_cfg["main_checkpoint"], trainer.device)
+        trainer._distill_fit_kick_spin = bool(sel_cfg.get("fit_kick_spin", False))
+        log.info(f"Distill pretrain: selector teacher {sel_cfg['specialists']} (iteration {selector.iteration}), "
+                 f"main {sel_cfg['main_checkpoint']}, weight {sel_cfg['weight']}, "
+                 f"min_attackers {sel_cfg.get('min_attackers', 2)}, fit_kick_spin {trainer._distill_fit_kick_spin}")
     # Role-BC-only loss options (role_bc_loss): fit the move direction only on
     # rows whose label moves, and/or its own direction weight (default: bc's).
     overrides = {}
@@ -1094,6 +1155,11 @@ def distill_pretrain(trainer, phase_id: int, cfg: Optional[dict] = None, checkpo
                 attach_run_targets(d, run_weight, flight_weight)
                 if pass_on:
                     attach_pass_targets(trainer, d, b, pass_coeff, pass_on_ball_weight)
+                if selector is not None:
+                    st = attach_selector_targets(d, selector, float(sel_cfg["weight"]), int(sel_cfg.get("min_attackers", 2)),
+                                                 int(sel_cfg.get("batch_size", 4096)))
+                    log.info(f"  [distill pretrain] selector teacher: {st['rows']} rows, mix "
+                             + " ".join(f"{k} {100 * v:.0f}%" for k, v in st["mix"].items()))
                 d["actions"] = soft_actions(d["anchor"], len(d["returns"]))
                 phys = trainer._precompute_physics_full({f"obs/{k}": v for k, v in d["obs"].items()}, bs)
                 d["obs"].update({k[len("obs/"):]: v for k, v in phys.items()})
@@ -1148,6 +1214,8 @@ def distill_pretrain(trainer, phase_id: int, cfg: Optional[dict] = None, checkpo
                          f"bc loss before={bc_report_line(trainer, data, bs, smoothing)}")
             if pass_coeff > 0.0:
                 log.info(f"  [distill pretrain] pass teacher before: {pass_report_line(trainer, data, bs)}")
+            if selector is not None:
+                log.info(f"  [distill pretrain] selector kicks before: {selector_report_line(trainer, data, bs)}")
             if cfg.get("dump_cycle_data_path"):     # offline fit comparisons (probes_2v2_passing/fit_sweep.py)
                 torch.save({"data": data, "hold": hold, "ret_std": ret_std}, cfg["dump_cycle_data_path"])
                 log.info(f"  [distill pretrain] cycle data saved to {cfg['dump_cycle_data_path']}")
@@ -1179,6 +1247,10 @@ def distill_pretrain(trainer, phase_id: int, cfg: Optional[dict] = None, checkpo
                 log.info(f"  [distill pretrain] bc loss after={bc_report_line(trainer, data, bs, smoothing)}")
             if run_weight > 0.0:
                 log.info(f"  [distill pretrain] off-ball run after (fitted rows): {run_report_line(trainer, data, bs)}")
+            if selector is not None:
+                log.info(f"  [distill pretrain] selector kicks after (fitted rows): {selector_report_line(trainer, data, bs)}")
+                if hold is not None:
+                    log.info(f"  [distill pretrain] selector kicks held-out: {selector_report_line(trainer, hold, bs)}")
             if pass_coeff > 0.0:
                 log.info(f"  [distill pretrain] pass teacher after: {pass_report_line(trainer, data, bs)}")
                 log.info(f"  [distill pretrain] no-pass on-ball rows after: {on_ball_kick_line(trainer, data, bs)}")

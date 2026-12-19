@@ -240,7 +240,7 @@ def test_the_kl_cap_tames_only_taught_rows():
             m = (per * row_weights).sum() / row_weights.sum()
             return (m, {}, per.detach(), {}) if return_per_row else (m, {})
     x = torch.tensor([10.0, 10.0, 1.0], requires_grad=True)
-    e = SimpleNamespace(x=x, value=torch.zeros(3, 1), kick_spin=torch.zeros(3, 2))
+    e = SimpleNamespace(x=x, value=torch.zeros(3, 1), kick_spin=torch.zeros(3, 2), kick_logit=torch.zeros(3, 1))
     mb = {"obs": {"exists_mask": None}, "anchor": {}, "actions": {"kick": torch.zeros(3, 1)}, "kl_w": torch.ones(3),
           "bc_w": torch.zeros(3), "value_w": torch.zeros(3), "returns": torch.zeros(3),
           "bc_run": torch.tensor([1.0, 0.0, 0.0]), "bc_pass": torch.zeros(3)}
@@ -299,7 +299,7 @@ def test_the_per_head_cap_tames_each_head_on_its_own():
             return (m, {}, per.detach(), {k: v.detach() for k, v in heads.items()}) if return_per_row else (m, {})
     x = torch.tensor([10.0, 10.0], requires_grad=True)     # kick_dir KL 100 on both rows
     y = torch.tensor([1.0, 1.0], requires_grad=True)       # kick KL 1
-    e = SimpleNamespace(x=x, y=y, value=torch.zeros(2, 1), kick_spin=torch.zeros(2, 2))
+    e = SimpleNamespace(x=x, y=y, value=torch.zeros(2, 1), kick_spin=torch.zeros(2, 2), kick_logit=torch.zeros(2, 1))
     mb = {"obs": {"exists_mask": None}, "anchor": {}, "actions": {"kick": torch.zeros(2, 1)}, "kl_w": torch.ones(2),
           "bc_w": torch.zeros(2), "value_w": torch.zeros(2), "returns": torch.zeros(2),
           "bc_run": torch.zeros(2), "bc_pass": torch.tensor([1.0, 0.0])}
