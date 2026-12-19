@@ -918,8 +918,8 @@
       "_comment_passer": "Passer v2 (user 2026-12-18: a completed pass must beat a failed one even without a goal; shape for the best pass fast). Pass result (episode.pass_result) from the shooter-rule event: completed (the runner touches it first) +0.4; offside on that touch -0.4; intercepted (defender / keeper first) -0.4; out -0.3; self / none -0.2. Completed also gets value_gain_coef * (main critic for the runner at his first decision after the reception - main critic for the kicker at the takeover), clipped to +-value_gain_clip (0.5 keeps the worst completed pass, -0.1, above every failure). Goal after the runner touched +1.0, without -0.25. Untested shaping.",
       "_comment": "Shooter: from the first thing that happens to the kick (episode.shooter_event). User's order: goal > save > end line; penalties blocked, pass, kick to himself read as increasing severity. Passer: goal only counts if the teammate touched the ball after the takeover; small penalty otherwise so it does not learn to avoid goals. Wildcard: reward.phase2.terminal.attacker."
     },
-    "workers": 16,
-    "_comment_workers_20261219": "12 -> 16 (user): run 4 used ~50% of the 32 threads; each worker ~0.6 GB.",
+    "workers": 24,
+    "_comment_workers_20261219": "12 -> 16 (user): run 4 used ~50% of the 32 threads; each worker ~0.6 GB. 16 -> 24 for run 11 (user 2026-12-19 evening: DarkAges not running, use all cores/RAM): run 10 at 16 used 52% CPU, 11 GB, 10 GB free.",
     "episodes_per_arm": {"shooter": 1500, "passer": 1500, "wildcard": 1500, "main_kick": 400, "main": 400},
     "lr": 3e-05,
     "value_lr": 0.001,
