@@ -325,3 +325,13 @@ iteration ~2000 episodes per specialist + baseline ~10 min.
   (Q_kick - V); (2) on kick rows during an update, the fraction where the joint ratio clips but the
   kick-param ratio alone would not (direct evidence of starvation). If (2) is large: build the factored
   version (Q_kick head on a detached trunk, kick params with their own advantage G - Q_kick and own clip).
+- Kick-conditioned baseline, design refined with the user (2026-12-19): gate-conditioned baselines for a
+  factored policy (cf. Wu et al. 2018, action-dependent factorised baselines). Treat the kick gate as sampled
+  first (heads are independent given s, so any order is valid): the GATE uses V(s); EVERY OTHER head uses
+  Q(s, k_sampled): kick rows -> kick params + move heads vs Q(s, kick); no-kick rows -> move heads vs
+  Q(s, no kick) (kick params are masked there already; move heads are NOT masked on kick ticks, a player moves
+  while kicking - action_sampling exec_move_mask only). Each group gets its own clipped ratio (gate / kick
+  params / rest). Consistency (untested): learn only Q1 = Q(s, kick) and Q0 = Q(s, no kick), V = p Q1 +
+  (1 - p) Q0; gate signal Q1 - Q0 (option: use it directly, low variance but biased by Q errors). TD form for
+  conditioned heads: r + gamma V(s') - Q(s, k). Rows where a kick cannot take effect: V only. Q1 is data-poor
+  (kick rows): shared trunk, detached like the specialists' heads. Same logic later for the tackle gate.
