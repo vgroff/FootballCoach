@@ -264,3 +264,6 @@ iteration ~2000 episodes per specialist + baseline ~10 min.
   (~0.4-0.9 pts per 10 iterations) but significant everywhere except passer goals.
   Decision (user): keep training the specialists while they still move; refit (config ready) waits. Stop rule
   (mine): the slopes over the last ~30 iterations within noise of zero.
+- Run 11 started 2026-12-19 17:21 from run 10 iter97 (workers 16 -> 24, DarkAges off; 77% CPU, 8.3 GB free).
+  Last trend check: iteration 96 (iterations 66-96: passer completed +0.63 +- 0.49 / 10 it, shooter goals
+  +0.48 +- 0.32, wildcard flat within noise). Spreads at 96: sideways 4.6-5.1 deg (main 3.0), still shrinking.
