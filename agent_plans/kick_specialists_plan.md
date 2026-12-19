@@ -123,6 +123,15 @@ Wildcard: the trial's normal terminal reward for the attacker role (reward.phase
 - At states where a kick can take effect, the main network's kick heads imitate the chosen specialist's
   mean kick; the teammate's movement imitates the run while it lasts. Kick gate untouched (PPO).
 - Same distill machinery as refit run107 (holdout KL etc.), then PPO.
+- Implemented 2026-12-19 (specialists/refit.py, opt-in distill_pretrain.selector_teacher): rows = the ball
+  carrier's real phase-2 rows with an onside outfield teammate (the takeover states); label = selector v0's
+  specialist mean kick (direction, power, spin) in the anchor's raw head space; gate + every other head = the
+  network teacher (run111 ckpt16 into itself); kl_w 4 on those rows (the KL's kick sub-heads are already
+  weighted by the teacher's P(kick)); spin now in the refit KL (fit_kick_spin; it never was before). B's run
+  is NOT taught yet (runs are ~0.16 s). White-box (real takeover states): untouched specialist copies give
+  the teacher anchor's kick heads exactly; batched labels = per-row predict_outcome / forward.
+- Success test (planned): the refit student's own play (free timing, the "main" arm and the vs-rules evals)
+  against ckpt16, plus main_kick against the selector on paired seeds.
 - Open: the teammate's run is a coordination problem (he must "know" the pass is coming); labels only
   from states where the main network's own kick gate would fire (untested).
 
@@ -239,3 +248,6 @@ iteration ~2000 episodes per specialist + baseline ~10 min.
   later, refit again if it wins.
 - Run 10 = resume run 9 with log_records, eval_seeds 300 -> 1000 (the 126-usable set misled), target_kl 0.1;
   the paired eval now skips a seed once a non-run arm finds no takeover (was replaying every arm).
+- Run 10 started 2026-12-19 15:53 from run 9 iter89 (log_records on; ~6.4 MB of records per iteration,
+  ~5.3k episodes). Refit config set (teachers run111 ckpt16, selector_teacher run10 iter90), not launched:
+  one training job at a time.
