@@ -217,3 +217,16 @@ iteration ~2000 episodes per specialist + baseline ~10 min.
   Probe (run 7 passer, 200 episodes each): off -> teammate offside at 22% of takeovers (none of those passes
   completed; it had learned not to pass there), completed 35%, passer reward +0.20; on -> 0%, 43.5%, +0.30,
   ~1.2 skipped decisions per episode. takeover_prob 0.08 -> 0.1 to compensate. Run 9 = resume from run 8.
+- Run 9 overnight (iterations 36-71): stable; training numbers flat since ~45; teammate runs stayed ~0.16 s
+  (the kick-conditioned head did not lengthen them). Paired evals on the in-training 126-seed set: wildcard
+  22-26%, passer 17.5-26%, shooter 14-19%, main_kick 16.7% in all 8.
+- Selector v0 (argmax of the outcome-value heads; arm "selector", scripts/eval_selector.py), run 9 iteration
+  71, 1000 fresh seeds (910000+), 491 paired two-attacker states: selector 29.9% goals vs wildcard 25.7%
+  (+4.3 +- 3.3 pts), main_kick 21.8% (+8.1 +- 4.5), passer 18.7% (+11.2 +- 3.8), shooter 18.5% (+11.4 +- 3.9).
+  Picks wildcard 43% / passer 40% / shooter 17%, and each pick wins on its own states (picks passer: 25.1%
+  vs wildcard 17.4%, shooter 6.2%; picks shooter: 19.0% vs 11.9%; picks wildcard: 38.7% vs main_kick
+  30.2%). Outcome heads: corr(predicted, realised) shooter 0.58, wildcard 0.45, passer 0.28. Hindsight
+  best-of-3 42% (optimistic). One-attacker states (78): selector = shooter, level with main_kick.
+- CORRECTION: the 126-seed in-training eval set is hard for main_kick (16.7% vs 21.8% on the 1000-seed set),
+  which inflated every gap. On 1000 seeds the wildcard alone is +3.9 +- 4.2 (not significant) and the passer
+  alone -3.1 +- 4.6 vs main_kick; their value is in the states where they are the right pick.
