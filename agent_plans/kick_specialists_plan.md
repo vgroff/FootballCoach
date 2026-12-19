@@ -275,3 +275,12 @@ iteration ~2000 episodes per specialist + baseline ~10 min.
   gate, a kick-gate-only floor sweep on the refit network (1e-3 / 3e-3 / 1e-2 / 3e-2 / 0.1, free-play goals),
   pick the elbow, and start PPO with a kick-gate-only edge penalty at that p (new opt-in per-gate override of
   ppo.gate_logit_edge_p); optional: a kick-gate temperature (logit compression) in the refit's last cycle.
+  UPDATE (user: "not a hard limit, a reset of the Bernoulli head to soften it at the start, then let it
+  resharpen; maybe 0.02"): use the existing train.py --reset-bernoullis (scales the kick_logit Linear's weight
+  + bias = a temperature). Pass --bernoulli-scale-kick S AND --bernoulli-scale-{exec-move,sprint,tackle} 1.0
+  (unset heads fall back to 0.3!). Measured on 21,200 on-ball takeover states (run10 records iter90-93,
+  ckpt16; scratchpad/kick_gate_temp.py): median P(kick) per decision 0.008 at S=1, 0.020 at 0.8, 0.033 at
+  0.7, 0.052 at 0.6, 0.082 at 0.5; 95th pct ~0.6-0.68 throughout; mean P(>=1 kick in 1 s) 0.19 / 0.24 /
+  0.27 / 0.32 / 0.39. A temperature lifts the middle, not just the floor (S=0.5 to get the 5th pct to 0.02
+  makes the median 10x). Plan: free-play sweep S in {1, 0.8, 0.7, 0.6} on the refit network (batched
+  evals), start PPO at the softest S with little cost; 0.8 (median 0.02) is the prior. No new code needed.
