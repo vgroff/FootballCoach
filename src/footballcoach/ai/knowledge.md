@@ -2845,6 +2845,64 @@ dual-clip off, `_loss_ratio` is plain `exp()`, so vanilla PPO is unchanged,
 overflow crash included. The raw ratio is still what the ratio-spike,
 clip-fraction and ratio-histogram diagnostics report.
 
+## Kick-gate-factored PPO (`ppo.kick_gate_factored`, 2026-12-19)
+
+Plan and derivation: `agent_plans/kick_gate_factored_plan.md`. Code:
+`ppo/kick_gate_factored.py` plus the `_kick_factored_*` methods in
+`ppo_update.py`. Default `mode: "off"` builds and hooks nothing.
+
+Why. Vanilla PPO gives every head one advantage A = GAE(V) and one joint
+clipped ratio. For the kick direction/power/spin heads that has two costs:
+
+- Noise. Their advantage contains Q(s,kick) − V(s), which says whether
+  kicking now was a good idea. That is the gate's business, not theirs. The
+  specialists measured it as large: forced kick −0.48 vs own timing +0.68.
+- Clip starvation. The cheapest way for PPO to lower a bad row's joint
+  probability is through P(kick). Once the joint ratio is clipped, every head
+  on that row gets zero gradient, including the kick parameters.
+
+What it does.
+
+- A gap head D(s) ≈ Q(s,1) − Q(s,0) sits on the critic's input features. They
+  come from a forward pre-hook on `execution_net.value_head` and are detached,
+  so D never trains the trunk.
+- D is fit by least squares of (k − p)D on A. Per state the minimiser is
+  exactly Q1 − Q0. The head has its own Adam and a zero-initialised last
+  layer, so D = 0 at the start, which is today's update.
+- Then Q(s,k) = V + (k − p)D, and the other heads use
+  A_cond = A − (k − p)D_old on kick-eligible rows (the opp_kick mask).
+- The gate's ratio is clipped against A; the rest of the heads' ratio is
+  clipped separately against A_cond. The product of the two ratios is the
+  joint ratio.
+- Unchanged: GAE, the value loss, the joint-KL early stop and entropy.
+
+Modes.
+
+- `shadow` trains D and logs `[kick factored]` with these fields:
+  - kick rows whose joint ratio is in the zero-gradient region;
+  - starved %: the joint ratio is zero-grad but the rest-only ratio is not;
+  - var(A) removed on kick rows (effectively D's R² there);
+  - D's mean and sd, and mean P(kick).
+- In `shadow`, the policy update is bit-identical to `off`.
+  `test_kick_gate_factored_ppo.py` checks this, and the check was confirmed
+  by a mutation (shadow mode using the split loss fails it).
+- `on` uses A_cond and the split surrogate.
+
+Constraints.
+
+- The shared value head is required: `separate_value_net` raises.
+- The head and its optimizer are checkpointed under `kick_gate_factored`. A
+  checkpoint without them loads into a zero head, so an old run resumes
+  exactly as before.
+
+Untested expectations:
+
+- Shadow probes should show a material starved % and a positive
+  variance-removed share. If D explains nothing (variance removed ≈ 0 or
+  negative), "on" only adds D's noise; don't switch it on.
+- The two clips let the joint probability move up to (1 + ε)² per row. The
+  joint-KL early stop still bounds the update.
+
 ## PPOTrainer module layout
 
 `PPOTrainer` (`ppo/ppo_trainer.py`) keeps construction (`__init__`), the

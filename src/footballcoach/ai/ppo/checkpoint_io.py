@@ -9,6 +9,8 @@ from footballcoach.ai.config import load_ai_config
 from footballcoach.ai.models.decision_network import DecisionNetwork
 from footballcoach.ai.models.execution_network import ExecutionNetwork
 from footballcoach.ai.ppo.trainer_common import _load_state_dict_tolerant, log
+from footballcoach.ai.ppo.kick_gate_factored import checkpoint_state as _kgf_checkpoint_state
+from footballcoach.ai.ppo.kick_gate_factored import load_checkpoint_state as _kgf_load_checkpoint_state
 
 
 def pad_value_side_columns(state_dict: dict, module: torch.nn.Module, label: str) -> bool:
@@ -250,6 +252,7 @@ class CheckpointIOMixin:
         if self.value_net is not None:
             ckpt["value_net"] = self.value_net.state_dict()
             ckpt["value_net_optimizer"] = self.value_net_optimizer.state_dict()
+        ckpt.update(_kgf_checkpoint_state(self))
         torch.save(ckpt, path)
         # Update latest.pt -- prefer a symlink (cheap, no duplicate disk
         # usage), but Windows requires admin/Developer Mode privileges to
@@ -291,6 +294,7 @@ class CheckpointIOMixin:
             ckpt["value_net"] = self.value_net.state_dict()
             if self.value_net_optimizer is not None:
                 ckpt["value_net_optimizer"] = self.value_net_optimizer.state_dict()
+        ckpt.update(_kgf_checkpoint_state(self))
         torch.save(ckpt, path)
 
     def load_checkpoint(self, path: Path, reset_optimizer: bool = False) -> int:
@@ -373,6 +377,8 @@ class CheckpointIOMixin:
                     f"{current_n_groups}); skipping optimizer state restore for {path} "
                     "(network weights still loaded normally)."
                 )
+        if _kgf_load_checkpoint_state(self, ckpt, reset_optimizer):
+            log.info(f"kick_gate_factored: gap head restored from {path}")
         self._total_steps = ckpt["step"]
         # Absent = saved before task ids reached the training rows (2026-11-16):
         # those weights were trained at "all task ids 0". See

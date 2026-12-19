@@ -189,6 +189,10 @@ class _UpdateContext:
     # Per-phase teacher distillation (ai/ppo/distill.py): [{phase_id, coeff,
     # means_only, nets}] for this update; None when not configured.
     distill_terms: Optional[list] = None
+    # Kick-gate-factored PPO (ai/ppo/kick_gate_factored.py; None when off):
+    # per-row k, p, kick-eligible, raw advantage, NORMALISED conditioned
+    # advantage, and var(A) over eligible rows (_kick_factored_context).
+    kf: Optional[dict] = None
 
 
 @dataclasses.dataclass
@@ -221,6 +225,11 @@ class _UpdateStats:
     # synced once at the end): the term, and per gate the row fraction outside.
     gate_penalty: list = dataclasses.field(default_factory=list)
     gate_out: dict = dataclasses.field(default_factory=dict)
+    # Kick-gate-factored PPO per minibatch: kick_gate_factored.probe_stats
+    # dicts, the gap loss and the mean D over kick-eligible rows.
+    kick_factored: list = dataclasses.field(default_factory=list)
+    kick_gap_loss: list = dataclasses.field(default_factory=list)
+    kick_gap_mean: list = dataclasses.field(default_factory=list)
     ratios: list = dataclasses.field(default_factory=list)
     entropy_breakdown: dict = dataclasses.field(default_factory=dict)
     # BC source id -> [per-GROUP_ROW_COLUMNS mean loss over its valid
@@ -952,6 +961,7 @@ class PPOUpdateMixin(PPOUpdateDiagnosticsMixin):
         self._ppo_bc_only_continuation(ctx, stats)
         self._ppo_log_kl_diagnostics(ctx, stats)
         self._ppo_log_update_summary(ctx, stats, spread_start)
+        self._kick_factored_log(ctx, stats)
         return self._ppo_update_metrics(ctx, stats, pre_update_value_loss, flip_consistency)
 
     # ----- setup -------------------------------------------------------------
@@ -1019,8 +1029,9 @@ class PPOUpdateMixin(PPOUpdateDiagnosticsMixin):
             has_bc = "bc_labels" in batch and bool((bc_coeff_table[_used] > 0.0).any())
         from footballcoach.ai.ppo import distill as _distill
         distill_terms = _distill.active_terms(progress, self.separate_value_net, self.device)
-        adv = batch["advantages"]
-        adv = (adv - adv.mean()) / (adv.std() + 1e-8)
+        adv_raw = batch["advantages"]
+        adv_mean, adv_std = adv_raw.mean(), adv_raw.std() + 1e-8
+        adv = (adv_raw - adv_mean) / adv_std
         old_log_probs = batch["log_probs"]
         opp_mask = self._opp_head_mask_matrix(batch)
         opp_grad_scale = self._opp_head_grad_scale(opp_mask)
@@ -1038,7 +1049,118 @@ class PPOUpdateMixin(PPOUpdateDiagnosticsMixin):
             bc_coeff_table=bc_coeff_table,
             bc_pass_only=bc_pass_only,
             distill_terms=distill_terms,
+            kf=self._kick_factored_context(batch, adv_raw, adv_mean, adv_std, opp_mask),
         )
+
+    # ----- kick-gate-factored PPO (ai/ppo/kick_gate_factored.py) -------------
+
+    @torch.no_grad()
+    def _kick_gap_over_batch(self, batch: dict) -> torch.Tensor:
+        """D(s) on every row of the batch (no grad, chunked by minibatch_size),
+        from the critic-input features of a fresh forward pass. Fixed for the
+        whole update, like the advantages. Run in eval mode (no dropout): a
+        cleaner D, and no RNG draws, so shadow mode leaves the update's
+        minibatch order and every policy step bit-identical to mode off."""
+        n = len(batch["log_probs"])
+        out = []
+        modes = (self.decision_net.training, self.execution_net.training)
+        self.decision_net.eval()
+        self.execution_net.eval()
+        try:
+            for start in range(0, n, self.minibatch_size):
+                idx = torch.arange(start, min(start + self.minibatch_size, n))
+                mb_obs = self._minibatch_obs(batch, idx)
+                parts = _obs_parts(mb_obs)
+                sf, of, em, bf, gf, sat, oat = parts
+                d_heads = self._ppo_decision_forward(mb_obs, parts)
+                self.execution_net(sf, of, em, bf, gf, d_heads, sat, oat)
+                out.append(self.kick_gap_head(self.kick_value_capture.take()).float().cpu())
+        finally:
+            self.decision_net.train(modes[0])
+            self.execution_net.train(modes[1])
+        return torch.cat(out) if out else torch.zeros(0)
+
+    def _kick_factored_context(self, batch: dict, adv_raw: torch.Tensor, adv_mean: torch.Tensor,
+                               adv_std: torch.Tensor, opp_mask: Optional[torch.Tensor]) -> Optional[dict]:
+        """Per-row inputs of the factored update, or None when the mode is off.
+        A_cond is normalised with A's own mean / std, so the gate's signal is
+        exactly today's and only the rest's baseline changes."""
+        from footballcoach.ai.ppo import kick_gate_factored as kgf
+        if getattr(self, "kick_factored_mode", "off") == "off":
+            return None
+        if "head_log_probs" not in batch:
+            raise ValueError("ppo.kick_gate_factored needs the rollout's per-head log-probs (head_log_probs)")
+        kick_col = HEAD_LP_KEYS.index("kick")
+        k = batch["action/kick"].reshape(-1).float()
+        p = kgf.behaviour_kick_prob(batch["head_log_probs"][:, kick_col].float(), k)
+        elig = (opp_mask[:, kick_col] > 0.5) if opp_mask is not None else torch.ones(len(k), dtype=torch.bool)
+        gap = self._kick_gap_over_batch(batch)
+        adv_cond_raw = kgf.conditioned_advantage(adv_raw.float(), k, p, gap, elig)
+        a_e = adv_raw[elig].float()
+        return {"k": k, "p": p, "elig": elig, "adv_raw": adv_raw.float(),
+                "adv_cond": (adv_cond_raw - adv_mean) / adv_std, "gap": gap,
+                "adv_var": float(a_e.var()) if len(a_e) > 1 else 1.0, "kick_col": kick_col}
+
+    def _kick_factored_step(self, ctx: _UpdateContext, stats: _UpdateStats, mb_idx: torch.Tensor,
+                            features: torch.Tensor, d_heads, e_heads, mb_actions: dict, em: torch.Tensor,
+                            mb_opp_mask: Optional[torch.Tensor], new_log_probs: torch.Tensor,
+                            mb_old_lp: torch.Tensor, mb_adv: torch.Tensor, mb_w: torch.Tensor,
+                            policy_loss: torch.Tensor) -> torch.Tensor:
+        """One minibatch of the factored update: a gap-head step (its own
+        optimizer, detached features), the probes, and in mode "on" the split
+        surrogate in place of ``policy_loss`` (returned unchanged otherwise)."""
+        from footballcoach.ai.ppo import kick_gate_factored as kgf
+        kf, dev = ctx.kf, self.device
+        k, p, elig = kf["k"][mb_idx].to(dev), kf["p"][mb_idx].to(dev), kf["elig"][mb_idx].to(dev)
+        adv_cond = kf["adv_cond"][mb_idx].to(dev)
+        gap = self.kick_gap_head(features)
+        gl = kgf.gap_loss(gap, k, p, kf["adv_raw"][mb_idx].to(dev), elig, kf["adv_var"])
+        self.kick_gap_opt.zero_grad(set_to_none=True)
+        gl.backward()
+        self.kick_gap_opt.step()
+        new_cols = self._per_head_new_log_probs(d_heads, e_heads, mb_actions, em)
+        old_cols = ctx.batch["head_log_probs"][mb_idx].to(dev)
+        gate_new, gate_old = kgf.gate_terms(new_cols, old_cols, kf["kick_col"], mb_opp_mask, ctx.opp_grad_scale)
+        with torch.no_grad():
+            joint = torch.exp(new_log_probs - mb_old_lp)
+            rest = torch.exp((new_log_probs - gate_new) - (mb_old_lp - gate_old))
+            stats.kick_factored.append(kgf.probe_stats(joint, rest, mb_adv, adv_cond, k, elig, ctx.clip))
+            stats.kick_gap_loss.append(float(gl))
+            if bool(elig.any()):
+                stats.kick_gap_mean.append(float(kf["gap"][mb_idx][elig.cpu()].mean()))
+        if self.kick_factored_mode != "on":
+            return policy_loss
+        loss, _ = kgf.split_policy_loss(self._loss_ratio, self._apply_dual_clip, new_log_probs, mb_old_lp,
+                                        gate_new, gate_old, mb_adv, adv_cond, mb_w, ctx.clip)
+        return loss
+
+    def _kick_factored_log(self, ctx: _UpdateContext, stats: _UpdateStats) -> Optional[dict]:
+        """The update's [kick factored] line; returns its numbers (None when off)."""
+        from footballcoach.ai.ppo import kick_gate_factored as kgf
+        if ctx.kf is None:
+            return None
+        out = kgf.summarise_probes(stats.kick_factored)
+        kf = ctx.kf
+        e = kf["elig"]
+        out.update({
+            "mode": self.kick_factored_mode,
+            "gap_loss": float(np.mean(stats.kick_gap_loss)) if stats.kick_gap_loss else float("nan"),
+            "gap_mean": float(kf["gap"][e].mean()) if bool(e.any()) else float("nan"),
+            "gap_std": float(kf["gap"][e].std()) if int(e.sum()) > 1 else float("nan"),
+            "p_mean": float(kf["p"][e].mean()) if bool(e.any()) else float("nan"),
+            "eligible_rows": int(e.sum()),
+        })
+        def _f(key, fmt):
+            v = out.get(key)
+            return "n/a" if v is None or (isinstance(v, float) and math.isnan(v)) else format(v, fmt)
+        log.info(f"[kick factored] mode={out['mode']}  kick rows {_f('kick_rows', '.0f')} of "
+                 f"{out['eligible_rows']} eligible: joint ratio in the zero-grad region {_f('joint_zero_pct', '.1f')}%, "
+                 f"starved (joint zero-grad, rest-only ratio not) {_f('starved_pct', '.1f')}% of kick rows | "
+                 f"var(A) removed on kick rows {_f('var_removed_pct', '.1f')}% | "
+                 f"D(s) at update start mean {_f('gap_mean', '+.3f')} std {_f('gap_std', '.3f')}, "
+                 f"mean P(kick) {_f('p_mean', '.3f')}, gap loss {_f('gap_loss', '.3f')}")
+        self._last_kick_factored = out
+        return out
 
     def _direction_spread_means(self) -> tuple[float, float, float]:
         """Mean move_dir_log_kappa, kick_dir_log_kappa and kick_dir_z_log_std."""
@@ -1454,6 +1576,7 @@ class PPOUpdateMixin(PPOUpdateDiagnosticsMixin):
         sf, of, em, bf, gf, sat, oat = parts
         d_heads = self._ppo_decision_forward(mb_obs, parts)
         e_heads = self.execution_net(sf, of, em, bf, gf, d_heads, sat, oat)
+        kf_features = self.kick_value_capture.take() if ctx.kf is not None else None
         before = self._exec_drift_snapshot(e_heads)
         new_values = self._ppo_value_prediction(parts, d_heads, e_heads)
         mb_actions = self._minibatch_actions(ctx.batch, mb_idx)
@@ -1475,6 +1598,12 @@ class PPOUpdateMixin(PPOUpdateDiagnosticsMixin):
         ratio_clipped_frac_t = ((ratio < 1.0 - ctx.clip) | (ratio > 1.0 + ctx.clip)).float().mean()
         policy_loss, per_sample_policy_loss, per_sample_surrogate = self._ppo_policy_loss(
             new_log_probs, mb_old_lp, mb_adv, mb_w, ctx.clip)
+        if ctx.kf is not None:
+            # Shadow: probes + gap-head step, policy_loss unchanged. On: the
+            # split surrogate replaces it (the per-sample logs stay the joint one).
+            policy_loss = self._kick_factored_step(
+                ctx, stats, mb_idx, kf_features, d_heads, e_heads, mb_actions, em, mb_opp_mask,
+                new_log_probs, mb_old_lp, mb_adv, mb_w, policy_loss)
         stats.epoch_sample_policy_loss.append(per_sample_policy_loss.detach().cpu())
         stats.epoch_sample_surrogate.append(per_sample_surrogate.detach().cpu())
         if "head_log_probs" in ctx.batch:

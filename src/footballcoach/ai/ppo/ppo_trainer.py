@@ -965,6 +965,11 @@ class PPOTrainer(PPOUpdateMixin, PPGMixin, PretrainingMixin, ActionSamplingMixin
         self.execution_net.to(self.device)
         if self.value_net is not None:
             self.value_net.to(self.device)
+        # Kick-gate-factored PPO (ppo.kick_gate_factored, off by default;
+        # agent_plans/kick_gate_factored_plan.md): the kick gap head D(s), its
+        # optimizer and the critic-input hook, built only in shadow / on mode.
+        from footballcoach.ai.ppo.kick_gate_factored import setup_trainer as _kgf_setup
+        _kgf_setup(self, ppo_cfg.get("kick_gate_factored"), inference_only)
 
         self._total_steps = 0
         self._checkpoint_count = 0  # sequential counter for checkpoint{N}.pt naming
