@@ -354,6 +354,11 @@ iteration ~2000 episodes per specialist + baseline ~10 min.
   rollout context (sampled): passer completed +0.14 +- 0.09, shooter goals +0.14 +- 0.07 still creeping up.
   Spreads at 308: sideways 2.0 / 2.6 / 2.2 deg (main 3.0), power sd 0.16 / 0.06 / 0.07. Decision: keep training
   (the wildcard is moving fast; it is also the arm the selector picks most).
+- MOVED ON 2026-12-21 00:20 (user: shooter / passer flat at mean actions, "probably good enough"; the wildcard
+  was still rising ~1.3 points / 30 it, accepted as a cost since resumable). Run 11 stopped at iter326 (process tree
+  of pid 33900). selector_teacher.specialists = checkpoints/specialists_run11/iter326.pt. Selector refit run 112
+  launched (launch112.ps1, pid 17388, log scratchpad/refit112.log), pinned config verified. Next: the end-to-end
+  gate (eval_selector --student, per case), then the softening sweep, value refit + D fit, PPO.
 - Kick-gate exploration at the PPO restart (user 2026-12-19: "reset the kick gate to ~0.1-0.9 so it can learn
   to use the new kicks"). Aim agreed: the refit improves kicks mostly at passer / wildcard states, mid-play
   where the main gate rarely fires (floor 1e-3), so PPO would rarely sample them. Against a 0.1 floor
