@@ -327,6 +327,23 @@ iteration ~2000 episodes per specialist + baseline ~10 min.
   this check (stall check 1 of 2 under the new 100-it test). Spreads at 272: sideways 2.2 / 2.9 / 2.5 deg (main
   3.0), power sd 0.16 / 0.06 / 0.08. Decision: keep training one more check (~iter 292); if still not rising, pause
   for the paired N vs N-40 eval, then propose moving on.
+  CORRECTION (iter 284, mine): the stall reads above (passer 'stalled' at 250, 'all below threshold' at 272) used
+  spec_trend.py, i.e. the TRAINING-ROLLOUT metrics (sampled actions). What matters downstream is the MEAN-action
+  behaviour (the selector compares the specialists at their means, the refit copies the mean kicks), and the run
+  already logs a paired mean-action eval (metrics.jsonl eval.all_arms_2att, ~499 two-attacker states, same seeds,
+  every 5 its). Its trend (scratchpad/spec_eval_trend.py, lag-1 corrected), iterations 184-284: shooter goals
+  +0.19 +- 0.10 / 10 it (20.3 -> 22.6%), passer goals +0.19 +- 0.17 (16.8 -> 19.3%), wildcard goals +0.27 +- 0.19
+  (25.5 -> 26.9%), all three true rewards rising beyond 2 SE: ~0.55-0.8 points / 30 it, i.e. still learning under
+  the user's rule. Passer completion flat at ~57% while its goals rise: better passes, not more of them. Wildcard
+  passes slightly less (teammate touched 41.8 -> 39.4%) and scores more.
+  Also RETRACTED: the paired N vs N-40 confirmation. A 300-seed probe (iter236 vs 276, 158-178 paired states)
+  measured per-state discordance 0.07 (shooter goals), 0.25 (passer goals), 0.20 (wildcard goals): resolving
+  1 point would need ~10,000 paired states (~17,000 seeds) for the passer. Its 'passer -8.2 +- 7.8' was noise
+  (9 comparisons; the built-in eval moves 20.4 -> 16.8 between iters 234 and 239 on fixed seeds). The trend of the
+  built-in eval over ~100 iterations (21 evals x 499 states) is the better instrument.
+  New stop test: spec_eval_trend.py over the last 100 iterations; keep training while any specialist's mean-action
+  goal % or true reward rises beyond 2 SE at >= ~0.5 points / 30 it; when none does at two consecutive checks,
+  propose moving on to the user. Decision at 284: keep training.
 - Kick-gate exploration at the PPO restart (user 2026-12-19: "reset the kick gate to ~0.1-0.9 so it can learn
   to use the new kicks"). Aim agreed: the refit improves kicks mostly at passer / wildcard states, mid-play
   where the main gate rarely fires (floor 1e-3), so PPO would rarely sample them. Against a 0.1 floor
