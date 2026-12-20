@@ -294,6 +294,11 @@ iteration ~2000 episodes per specialist + baseline ~10 min.
   Confirmation before proposing a stop (user 2026-12-20: "we've got time... let's do it properly and be sure"):
   pause the run, paired eval (same >= 1000 seeds) of the latest iterN vs iter(N-40); only a gain within noise on
   passer completed and the goal rates counts as stalled. Then propose the move to the user, don't launch.
+  Trend check at iteration 205 (iterations 175-205): every slope flat. Window means vs iter 183: passer completed
+  55.2 -> 55.0%, passer goals 18.2 -> 18.4%, shooter goals 18.9 -> 19.1%, wildcard goals 25.2 -> 25.3%; shaped / true
+  rewards passer 0.597 -> 0.605, shooter 0.159 -> 0.165, wildcard -0.214 -> -0.208 (all small, likely within noise).
+  First check with the means not clearly rising (stall check 1 of 2). Spreads at 205: sideways 2.8 / 3.4 / 3.1 deg
+  (shooter now below the main net's 3.0), power sd 0.18 / 0.08 / 0.09. Decision: keep training; next check ~iter 225.
 - Kick-gate exploration at the PPO restart (user 2026-12-19: "reset the kick gate to ~0.1-0.9 so it can learn
   to use the new kicks"). Aim agreed: the refit improves kicks mostly at passer / wildcard states, mid-play
   where the main gate rarely fires (floor 1e-3), so PPO would rarely sample them. Against a 0.1 floor
