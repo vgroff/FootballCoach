@@ -280,6 +280,13 @@ iteration ~2000 episodes per specialist + baseline ~10 min.
   shaped rewards, main_kick control). Spreads at 160: sideways 3.4 / 4.0 / 3.6 deg (main 3.0), power sd
   0.19 / 0.10 / 0.11, still narrowing. Decision: keep training (one slope marginally moving); likely flat at
   the next check.
+  Trend check at iteration 183 (iterations 153-183): shooter goals +0.46 +- 0.43 and shaped reward +0.004 +- 0.004
+  (marginally moving); all else flat incl. passer completed (+0.01 +- 0.54). Note (mine): with 8 slopes tested
+  at 2 SE, ~30% of checks show one marginal 'MOVING' by chance, so single marginal slopes are weak evidence;
+  but the 30-iteration window means keep rising check to check (passer completed 51.7 / 53.1 / 54.3 / 55.2%,
+  shooter goals 17.2 / 17.9 / 18.1 / 18.9%, wildcard goals 23.7 / 24.3 / 24.7 / 25.2% at iters 116/138/160/183),
+  i.e. slow real gains (~+1 point per 20 iterations). Spreads at 183: sideways 3.1 / 3.7 / 3.4 deg (main 3.0),
+  power sd 0.19 / 0.10 / 0.10. Decision: keep training.
 - Kick-gate exploration at the PPO restart (user 2026-12-19: "reset the kick gate to ~0.1-0.9 so it can learn
   to use the new kicks"). Aim agreed: the refit improves kicks mostly at passer / wildcard states, mid-play
   where the main gate rarely fires (floor 1e-3), so PPO would rarely sample them. Against a 0.1 floor
