@@ -372,6 +372,11 @@ iteration ~2000 episodes per specialist + baseline ~10 min.
   < 0.6 cf) and value R2 / explained variance, then PPO from its checkpoint_pretrained.pt in a fresh run dir
   with no further reset. Order: specialists flat -> selector refit -> end-to-end gate -> softening sweep ->
   value refit -> PPO.
+  Kick gap D in the same value refit (user 2026-12-20: "D fit sounds sensible"; agent_plans/
+  kick_gate_factored_plan.md): set ppo.kick_gate_factored {"mode": "shadow", "refit_epochs": ~50} for that
+  launch, so every refit cycle also fits D and logs '[kick gap refit]'. Go / no-go from the last cycles' held-out
+  share of A^2 removed on kick rows: 95% CI lower bound > 0 -> PPO with mode "on", else "shadow" (D keeps training,
+  update unchanged). Either way PPO loads the fitted D from checkpoint_pretrained.pt.
 - Gates at the PPO restart (user 2026-12-19: slow sharpening for every gate / head; asked whether the edge
   penalty means much stronger Bernoulli entropy). Answer: no, entropy's gradient vanishes at saturation
   (knowledge.md "sharpen slowly"). NOT SCHEDULED (user: "one thing at a time", the edge penalty works; keep
