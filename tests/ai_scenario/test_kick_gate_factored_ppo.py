@@ -153,3 +153,169 @@ def test_gap_head_checkpoint_round_trip_and_old_checkpoints(base, tmp_path):
     c = _trainer("on")
     c.load_checkpoint(old)
     assert float(c.kick_gap_head.net[-1].weight.detach().abs().sum()) == 0.0
+
+
+# ---------------------------------------------------------------------------
+# D fit inside the PPG value refit (ppo.kick_gate_factored.refit_epochs)
+
+@pytest.fixture(scope="module")
+def big(base):
+    """A larger rollout (the 700-step one has only ~40 kick-eligible rows),
+    split into train / held-out halves by row."""
+    t = _trainer("shadow", base[0])
+    b = _collect(t, 4000, seed=11)
+    k, p, elig, _ = t._kick_factored_rows(b, t._opp_head_mask_matrix(b))
+    assert int(elig.sum()) >= 120 and int((k[elig] > 0.5).sum()) >= 40, (int(elig.sum()), int((k[elig] > 0.5).sum()))
+    return b, k, p, elig
+
+
+def _with_adv(batch: dict, adv: torch.Tensor, lo: int, hi: int) -> dict:
+    """Rows [lo, hi) with the planted advantage, written the way the refit reads it
+    (A = returns - values; the stored "advantages" are zeros under bc.ppg_mc_returns)."""
+    out = {key: v[lo:hi] for key, v in batch.items() if isinstance(v, torch.Tensor)}
+    out["returns"] = out["values"] + adv[lo:hi]
+    out["advantages"] = torch.zeros(hi - lo)
+    return out
+
+
+def _refit_trainer(base, epochs: int):
+    t = _trainer("shadow", base[0])
+    t.kick_gap_refit_epochs = epochs
+    return t
+
+
+def test_gap_refit_recovers_a_planted_gap_and_says_go(base, big):
+    b, k, p, elig = big
+    torch.manual_seed(3)
+    adv = (k - p) * 3.0 + 0.3 * torch.randn(len(k))
+    n = len(k)
+    tr, va = _with_adv(b, adv, 0, n * 6 // 10), _with_adv(b, adv, n * 6 // 10, n)
+    t = _refit_trainer(base, 300)
+    out = t._kick_gap_refit(tr, len(tr["advantages"]), va, 64)
+    v = out["val"]
+    assert out["val_before"]["msq_removed_pct"] == 0.0  # zero-init D removes nothing
+    assert v["gap_mean"] == pytest.approx(3.0, abs=0.6), v
+    assert v["msq_removed_pct"] > 60.0 and v["ci_lo"] > 0.0, v
+    assert t._last_kick_gap_refit is out
+
+
+def test_gap_refit_on_noise_says_no_go(base, big):
+    b, k, p, elig = big
+    torch.manual_seed(4)
+    adv = torch.randn(len(k))  # independent of the kick
+    n = len(k)
+    tr, va = _with_adv(b, adv, 0, n * 6 // 10), _with_adv(b, adv, n * 6 // 10, n)
+    out = _refit_trainer(base, 300)._kick_gap_refit(tr, len(tr["advantages"]), va, 64)
+    assert not out["val"]["ci_lo"] > 0.0, out["val"]
+
+
+def test_gap_refit_touches_only_the_gap_head(base, big):
+    b, k, p, elig = big
+    adv = (k - p) * 3.0
+    n = len(k)
+    tr, va = _with_adv(b, adv, 0, n // 2), _with_adv(b, adv, n // 2, n)
+    t = _refit_trainer(base, 20)
+    before = _params(t)
+    head0 = copy.deepcopy(t.kick_gap_head.state_dict())
+    t._kick_gap_refit(tr, len(tr["advantages"]), va, 64)
+    after = _params(t)
+    for key in before:
+        assert torch.equal(before[key], after[key]), key
+    assert any(not torch.equal(head0[key], v) for key, v in t.kick_gap_head.state_dict().items())
+    assert t.execution_net.training and t.decision_net.training  # modes restored
+
+
+def test_gap_refit_off_is_a_no_op(base, big):
+    b, k, p, elig = big
+    tr = _with_adv(b, torch.zeros(len(k)), 0, len(k))
+    assert _refit_trainer(base, 0)._kick_gap_refit(tr, len(k), None, 64) is None
+    off = _trainer("off", base[0])
+    assert off.kick_gap_refit_epochs == 0 and off._kick_gap_refit(tr, len(k), None, 64) is None
+
+
+def test_gap_refit_rows_match_an_independent_recomputation(base, big):
+    """The refit's (features, k, p, A, centre) on kick-eligible rows equal an
+    independent recomputation row for row (the alignment the fit relies on;
+    fit_gap's own row handling is unit-tested on synthetic data)."""
+    b, k, p, elig = big
+    t = _refit_trainer(base, 1)
+    n = len(k)
+    adv = torch.arange(n, dtype=torch.float32)  # a row id, so any misalignment shows
+    batch = _with_adv(b, adv, 0, n)
+    f, kk, pp, aa, centre = t._kick_gap_eligible_rows(batch, 0, n, 64)
+    with torch.no_grad():
+        feats = torch.cat([x.float().cpu() for x in t._iter_critic_features(batch, n, 37)])  # other chunking
+    torch.testing.assert_close(f, feats[elig])
+    assert torch.equal(kk, k[elig]) and torch.equal(pp, p[elig])
+    torch.testing.assert_close(aa, adv[elig])  # (values + a) - values: float rounding only
+    assert centre == pytest.approx(float(adv.mean()), rel=1e-5)
+
+
+def test_gap_refit_holds_out_its_own_episodes_when_the_refit_has_none(base, big):
+    """bc.ppg_val_episode_fraction is 0 in the live config: D then holds out the
+    last ~20% of the cycle's rows, cut at an episode end, and still reports."""
+    b, k, p, elig = big
+    dones = b["dones"]
+    cut = t_cut = type(_trainer("off", base[0]))._kick_gap_holdout_cut(dones)
+    assert int(0.8 * len(dones)) <= cut < len(dones) and float(dones[cut - 1]) > 0.5  # whole episodes held out
+    torch.manual_seed(6)
+    adv = (k - p) * 3.0 + 0.3 * torch.randn(len(k))
+    tr = _with_adv(b, adv, 0, len(k))
+    out = _refit_trainer(base, 300)._kick_gap_refit(tr, len(k), None, 64)
+    assert "val" in out and out["val"]["eligible_rows"] == int(elig[t_cut:].sum())
+    assert out["train"]["eligible_rows"] == int(elig[:t_cut].sum())
+    assert out["val"]["ci_lo"] > 0.0, out["val"]
+
+
+def _kick_rich_env(trainer, seed: int):
+    """The masked-action test's env, with its kick-rich episode starts (trainee on the ball / loose ball at its
+    feet / opponent carrying next to it, in turn): plain short 1v1 episodes give only ~0-3 kick-eligible rows per
+    1500 steps, too few to fit or hold out anything."""
+    from footballcoach.mathutils import Vector3
+    from tests.ai_scenario.test_masked_action_training import _make_env
+    env = _make_env(trainer, seed)
+    episode = {"i": 0}
+    orig_reset = env.reset
+
+    def reset(*a, **k):
+        out = orig_reset(*a, **k)
+        m = env._loop.match
+        tr, op = m.player_by_id("trainee"), m.player_by_id("opponent")
+        kind = episode["i"] % 3
+        episode["i"] += 1
+        m.ball.velocity = Vector3.zero()
+        if kind == 0:
+            m.ball.position = Vector3(tr.position.x, tr.position.y, m.ball.radius_m)
+            m._set_possession("trainee")
+        elif kind == 1:
+            m.ball.position = Vector3(tr.position.x, tr.position.y, m.ball.radius_m)
+            m._set_possession(None)
+        else:
+            op.position = Vector3(tr.position.x + 0.3, tr.position.y, 0.0)
+            op.velocity = Vector3.zero()
+            m.ball.position = Vector3(op.position.x, op.position.y, m.ball.radius_m)
+            m._set_possession("opponent")
+        return out
+
+    env.reset = reset
+    return env
+
+
+def test_ppg_value_refit_fits_d_and_checkpoints_it(base, caplog, tmp_path):
+    """End to end through the real ppg_value_refit call site (one cycle): the
+    [kick gap refit] line is logged with held-out numbers, and the cycle's
+    checkpoint carries the fitted D (what the PPO run will load)."""
+    t = _refit_trainer(base, 5)
+    t.checkpoint_dir = tmp_path
+    env = _kick_rich_env(t, 7)
+    with caplog.at_level("INFO"):
+        t.ppg_value_refit(env, n_steps=2500, phase_id=None, epochs=1, kl_coef=1.0, lr=1e-4, num_rollouts=1)
+    lines = [r.message for r in caplog.records if "[kick gap refit]" in r.message]
+    assert len(lines) == 1, lines
+    out = t._last_kick_gap_refit
+    assert out is not None and "val" in out and out["train"]["eligible_rows"] >= 10, out
+    assert "HELD-OUT" in lines[0]
+    ck = torch.load(tmp_path / "checkpoint_pretrained.pt", map_location="cpu", weights_only=False)
+    saved = ck[kgf.CKPT_KEY]["head"]
+    for key, v in t.kick_gap_head.state_dict().items():
+        assert torch.equal(saved[key], v), key

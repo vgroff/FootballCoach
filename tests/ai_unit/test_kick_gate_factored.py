@@ -154,3 +154,75 @@ def test_probe_counts_starved_kick_rows():
     assert (st["n"], st["joint_zero"], st["starved"]) == (4.0, 3.0, 2.0)
     out = kgf.summarise_probes([st])
     assert out["starved_pct"] == 50.0 and out["joint_zero_pct"] == 75.0
+
+
+def test_summarise_probes_mean_square_counts_the_offset():
+    # Two kick rows; A_cond removes a common offset of 2 (normalised scale).
+    st = {"n": 2.0, "joint_zero": 0.0, "starved": 0.0,
+          "a_sum": 4.0 + 0.0, "a_sq": 2.5 ** 2 + 1.5 ** 2,  # A = 2.5, 1.5
+          "c_sum": 0.0, "c_sq": 0.5 ** 2 + 0.5 ** 2}       # A_cond = 0.5, -0.5
+    st["a_sum"], st["c_sum"] = 4.0, 0.0
+    out = kgf.summarise_probes([st])
+    assert out["msq_removed_pct"] == pytest.approx(100.0 * (1 - 0.5 / 8.5))
+    # Centred variances are equal (both 0.25): the offset is invisible to them.
+    assert out["var_removed_pct"] == pytest.approx(0.0)
+
+
+def test_refit_report_zero_gap_removes_nothing_and_true_gap_removes_the_offset():
+    torch.manual_seed(0)
+    n = 4000
+    p = torch.full((n,), 0.1)
+    k = (torch.rand(n) < p).float()
+    gap_true = 2.0
+    adv = (k - p) * gap_true + 0.3 * torch.randn(n)
+    zero = kgf.refit_report(torch.zeros(n), k, p, adv, center=float(adv.mean()))
+    assert zero["msq_removed_pct"] == 0.0 and zero["r2_pct"] < 1.0
+    good = kgf.refit_report(torch.full((n,), gap_true), k, p, adv, center=float(adv.mean()))
+    # kick rows: A ~ 1.8 + noise -> A_cond ~ noise: most of the second moment goes.
+    assert good["msq_removed_pct"] > 90.0 and good["ci_lo"] > 85.0
+    # but the centred variance barely moves (p is constant, so D only shifts the mean).
+    assert abs(good["var_removed_pct"]) < 5.0
+    assert good["kick_rows"] == int(k.sum()) and good["eligible_rows"] == n
+
+
+def test_parse_config_refit_keys():
+    cfg = kgf.parse_config({"mode": "shadow", "refit_epochs": 20})
+    assert cfg["refit_epochs"] == 20 and cfg["refit_patience"] == 3
+
+
+def test_fit_gap_learns_a_state_dependent_gap():
+    """Enough synthetic data that D must follow g(s) row by row on held-out rows
+    (corr > 0.9); a constant D gives ~0 here, since g is independent of p."""
+    torch.manual_seed(0)
+    n, dim = 6000, 8
+    x = torch.randn(n, dim)
+    p = torch.sigmoid(x[:, 1])                      # state-dependent P(kick)
+    k = (torch.rand(n) < p).float()
+    g = 2.0 + 2.0 * torch.tanh(x[:, 0])             # state-dependent gap, independent of p
+    adv = (k - p) * g + 0.3 * torch.randn(n)
+    head = kgf.KickGapHead(dim, 32)
+    opt = torch.optim.Adam(head.parameters(), lr=3e-3)
+    cut = 4500
+    done, best = kgf.fit_gap(head, opt, (x[:cut], k[:cut], p[:cut], adv[:cut]),
+                             (x[cut:], k[cut:], p[cut:], adv[cut:]), 200, 5, 256, torch.device("cpu"))
+    with torch.no_grad():
+        d = head(x[cut:])
+    corr = float(torch.corrcoef(torch.stack([d, g[cut:]]))[0, 1])
+    assert corr > 0.9, corr
+    assert not head.training and done >= 1 and best == best  # finite best val loss
+
+
+def test_fit_gap_restores_the_best_state_when_training_only_hurts():
+    torch.manual_seed(1)
+    n, dim = 400, 4
+    x = torch.randn(n, dim)
+    p = torch.full((n,), 0.5)
+    k = (torch.rand(n) < p).float()
+    head = kgf.KickGapHead(dim, 16)
+    opt = torch.optim.Adam(head.parameters(), lr=1e-2)
+    # train target says gap = +3, val target says gap = 0: every epoch makes val worse.
+    tr = (x[:200], k[:200], p[:200], (k[:200] - 0.5) * 3.0)
+    va = (x[200:], k[200:], p[200:], 0.01 * torch.randn(200))
+    done, _ = kgf.fit_gap(head, opt, tr, va, 50, 2, 64, torch.device("cpu"))
+    assert done <= 4  # early-stopped
+    assert float(head.net[-1].weight.abs().sum()) == 0.0 and float(head.net[-1].bias.abs()) == 0.0  # zero init kept

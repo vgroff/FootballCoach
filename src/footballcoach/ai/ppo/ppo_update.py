@@ -1055,30 +1055,51 @@ class PPOUpdateMixin(PPOUpdateDiagnosticsMixin):
     # ----- kick-gate-factored PPO (ai/ppo/kick_gate_factored.py) -------------
 
     @torch.no_grad()
-    def _kick_gap_over_batch(self, batch: dict) -> torch.Tensor:
-        """D(s) on every row of the batch (no grad, chunked by minibatch_size),
-        from the critic-input features of a fresh forward pass. Fixed for the
-        whole update, like the advantages. Run in eval mode (no dropout): a
-        cleaner D, and no RNG draws, so shadow mode leaves the update's
-        minibatch order and every policy step bit-identical to mode off."""
-        n = len(batch["log_probs"])
-        out = []
+    def _iter_critic_features(self, batch: dict, n: int, chunk: int):
+        """Yields the critic-input features (the value head's input, on the
+        device) of rows [0, n) in chunks, from a fresh no-grad forward pass in
+        eval mode (no dropout, no RNG draws, so shadow mode leaves the update's
+        minibatch order and every policy step bit-identical to mode off).
+        Training modes are restored afterwards. The @torch.no_grad() decorator
+        is generator-aware (grad mode is off only while this body runs, so it
+        does not leak into the caller between yields)."""
         modes = (self.decision_net.training, self.execution_net.training)
         self.decision_net.eval()
         self.execution_net.eval()
         try:
-            for start in range(0, n, self.minibatch_size):
-                idx = torch.arange(start, min(start + self.minibatch_size, n))
+            for start in range(0, n, chunk):
+                idx = torch.arange(start, min(start + chunk, n))
                 mb_obs = self._minibatch_obs(batch, idx)
                 parts = _obs_parts(mb_obs)
                 sf, of, em, bf, gf, sat, oat = parts
                 d_heads = self._ppo_decision_forward(mb_obs, parts)
                 self.execution_net(sf, of, em, bf, gf, d_heads, sat, oat)
-                out.append(self.kick_gap_head(self.kick_value_capture.take()).float().cpu())
+                yield self.kick_value_capture.take()
         finally:
             self.decision_net.train(modes[0])
             self.execution_net.train(modes[1])
+
+    def _kick_gap_over_batch(self, batch: dict) -> torch.Tensor:
+        """D(s) on every row of the batch (no grad, chunked by minibatch_size).
+        Fixed for the whole update, like the advantages."""
+        n = len(batch["log_probs"])
+        with torch.no_grad():
+            out = [self.kick_gap_head(f).float().cpu() for f in self._iter_critic_features(batch, n, self.minibatch_size)]
         return torch.cat(out) if out else torch.zeros(0)
+
+    def _kick_factored_rows(self, batch: dict, opp_mask: Optional[torch.Tensor]):
+        """(k, p, eligible, kick_col) per row: the sampled kick bit, the
+        behaviour P(kick) from the stored per-head log-prob, and the kick-
+        eligible rows (the opportunity mask's kick column, else every row).
+        Shared by the PPO update and the gap refit (one definition)."""
+        from footballcoach.ai.ppo import kick_gate_factored as kgf
+        if "head_log_probs" not in batch:
+            raise ValueError("ppo.kick_gate_factored needs the rollout's per-head log-probs (head_log_probs)")
+        kick_col = HEAD_LP_KEYS.index("kick")
+        k = batch["action/kick"].reshape(-1).float()
+        p = kgf.behaviour_kick_prob(batch["head_log_probs"][:, kick_col].float(), k)
+        elig = (opp_mask[:, kick_col] > 0.5) if opp_mask is not None else torch.ones(len(k), dtype=torch.bool)
+        return k, p, elig, kick_col
 
     def _kick_factored_context(self, batch: dict, adv_raw: torch.Tensor, adv_mean: torch.Tensor,
                                adv_std: torch.Tensor, opp_mask: Optional[torch.Tensor]) -> Optional[dict]:
@@ -1088,12 +1109,7 @@ class PPOUpdateMixin(PPOUpdateDiagnosticsMixin):
         from footballcoach.ai.ppo import kick_gate_factored as kgf
         if getattr(self, "kick_factored_mode", "off") == "off":
             return None
-        if "head_log_probs" not in batch:
-            raise ValueError("ppo.kick_gate_factored needs the rollout's per-head log-probs (head_log_probs)")
-        kick_col = HEAD_LP_KEYS.index("kick")
-        k = batch["action/kick"].reshape(-1).float()
-        p = kgf.behaviour_kick_prob(batch["head_log_probs"][:, kick_col].float(), k)
-        elig = (opp_mask[:, kick_col] > 0.5) if opp_mask is not None else torch.ones(len(k), dtype=torch.bool)
+        k, p, elig, kick_col = self._kick_factored_rows(batch, opp_mask)
         gap = self._kick_gap_over_batch(batch)
         adv_cond_raw = kgf.conditioned_advantage(adv_raw.float(), k, p, gap, elig)
         a_e = adv_raw[elig].float()
@@ -1156,10 +1172,102 @@ class PPOUpdateMixin(PPOUpdateDiagnosticsMixin):
         log.info(f"[kick factored] mode={out['mode']}  kick rows {_f('kick_rows', '.0f')} of "
                  f"{out['eligible_rows']} eligible: joint ratio in the zero-grad region {_f('joint_zero_pct', '.1f')}%, "
                  f"starved (joint zero-grad, rest-only ratio not) {_f('starved_pct', '.1f')}% of kick rows | "
-                 f"var(A) removed on kick rows {_f('var_removed_pct', '.1f')}% | "
+                 f"A^2 removed on kick rows {_f('msq_removed_pct', '.1f')}% (centred var {_f('var_removed_pct', '.1f')}%) | "
                  f"D(s) at update start mean {_f('gap_mean', '+.3f')} std {_f('gap_std', '.3f')}, "
                  f"mean P(kick) {_f('p_mean', '.3f')}, gap loss {_f('gap_loss', '.3f')}")
         self._last_kick_factored = out
+        return out
+
+    def _kick_gap_eligible_rows(self, batch: dict, lo: int, hi: int, chunk: int):
+        """(features, k, p, A, centre) on the kick-eligible rows among [lo, hi)
+        of a refit batch: critic features from the CURRENT network (CPU), the
+        sampled kick bit, behaviour P(kick), the advantage A = returns - values
+        (the rollout-time V), and the mean A over all rows in the range (PPO's
+        normalisation centre). returns - values is the GAE advantage in GAE mode
+        and G - V(s) with bc.ppg_mc_returns (the stored "advantages" are zeros
+        there); both are valid targets for D, whose least-squares target
+        E[(k - p) A | s] / p(1 - p) = Q1 - Q0 ignores any state-only baseline."""
+        rows = {key: v[lo:hi] for key, v in batch.items()
+                if isinstance(v, torch.Tensor) and (key.startswith(("obs/", "action/"))
+                                                    or key in ("head_log_probs", "log_probs", "returns", "values"))}
+        n = hi - lo
+        k, p, elig, _ = self._kick_factored_rows(rows, self._opp_head_mask_matrix(rows))
+        with torch.no_grad():
+            feats = torch.cat([f.float().cpu() for f in self._iter_critic_features(rows, n, chunk)])
+        adv = (rows["returns"] - rows["values"]).float()
+        return feats[elig], k[elig], p[elig], adv[elig], float(adv.mean())
+
+    @staticmethod
+    def _kick_gap_holdout_cut(dones: torch.Tensor, frac: float = 0.2) -> int:
+        """Row index splitting [0, n) into D-train / D-held-out at the first
+        episode end at or after (1 - frac) n (so whole episodes are held out);
+        n (no hold-out) when there is none."""
+        n = len(dones)
+        ends = torch.nonzero(dones.reshape(-1) > 0.5).reshape(-1)
+        after = ends[ends >= int((1.0 - frac) * n)]
+        return int(after[0]) + 1 if len(after) and int(after[0]) + 1 < n else n
+
+    def _kick_gap_refit(self, train_batch: dict, n_train: int, val_batch: Optional[dict], chunk: int,
+                        label: str = "") -> Optional[dict]:
+        """Fit D (the kick-gap head) on a PPG refit cycle's data: the first
+        n_train rows of train_batch (the un-augmented identity copy), features
+        from the network as it stands now (after the cycle's value fit), the
+        stored advantages. Minibatch Adam on the precomputed features (minibatch
+        kick_gap_refit_minibatch, not the refit's batch size: the head is tiny, so
+        many small steps; the head's own optimizer, so its
+        state carries into PPO) for up to kick_gap_refit_epochs epochs, early-
+        stopped on val_batch's gap loss with the best state restored. Logs and
+        returns the held-out go / no-go numbers (kick_gate_factored.refit_report).
+        The least-squares target E[(k - p) A | s] / p(1 - p) = Q1 - Q0 does not
+        depend on which state-only baseline A was computed with (E[k - p | s] =
+        0), so the stored advantages (rollout-time V) are a valid target."""
+        from footballcoach.ai.ppo import kick_gate_factored as kgf
+        head, opt, dev = self.kick_gap_head, self.kick_gap_opt, self.device
+        epochs = int(getattr(self, "kick_gap_refit_epochs", 0))
+        if head is None or epochs <= 0:
+            return None
+        if val_batch is not None:
+            cut = n_train
+            val = self._kick_gap_eligible_rows(val_batch, 0, len(val_batch["returns"]), chunk)
+        else:
+            # No held-out episodes in the refit (bc.ppg_val_episode_fraction 0): D holds out
+            # its own, the last ~20% of this cycle's train rows, cut at an episode end.
+            cut = self._kick_gap_holdout_cut(train_batch["dones"][:n_train])
+            val = self._kick_gap_eligible_rows(train_batch, cut, n_train, chunk) if cut < n_train else None
+        f_tr, k_tr, p_tr, a_tr, c_tr = self._kick_gap_eligible_rows(train_batch, 0, cut, chunk)
+        if len(a_tr) < 2:
+            log.info(f"  [kick gap refit]{label} skipped: {len(a_tr)} kick-eligible train rows")
+            return None
+
+        def _gap(f):
+            with torch.no_grad():
+                return torch.cat([head(f[i:i + chunk].to(dev)).float().cpu() for i in range(0, len(f), chunk)])
+
+        head.eval()
+        before = kgf.refit_report(_gap(val[0]), *val[1:]) if val is not None else {}
+        done, best_loss = kgf.fit_gap(head, opt, (f_tr, k_tr, p_tr, a_tr), val[:4] if val is not None else None,
+                                      epochs, int(getattr(self, "kick_gap_refit_patience", 3)),
+                                      int(getattr(self, "kick_gap_refit_minibatch", 256)), dev)
+        train_rep = kgf.refit_report(_gap(f_tr), k_tr, p_tr, a_tr, c_tr)
+        out = {"epochs": done, "best_val_loss": best_loss, "train": train_rep}
+        if val is not None:
+            out["val_before"] = before
+            out["val"] = kgf.refit_report(_gap(val[0]), *val[1:])
+
+        def _fmt(r, key, fmt):
+            v = r.get(key)
+            return "n/a" if v is None or (isinstance(v, float) and math.isnan(v)) else format(v, fmt)
+        line = (f"  [kick gap refit]{label} {done} epoch(s) | train: {train_rep['eligible_rows']} eligible rows, "
+                f"{train_rep['kick_rows']} kicks, A^2 removed on kick rows {_fmt(train_rep, 'msq_removed_pct', '.1f')}%")
+        if val is not None:
+            v, b = out["val"], out["val_before"]
+            line += (f" | HELD-OUT: {v['eligible_rows']} eligible rows, {v['kick_rows']} kicks, A^2 removed on kick "
+                     f"rows {_fmt(v, 'msq_removed_pct', '.1f')}% (95% CI {_fmt(v, 'ci_lo', '.1f')}..{_fmt(v, 'ci_hi', '.1f')}; "
+                     f"before this cycle {_fmt(b, 'msq_removed_pct', '.1f')}%; centred var {_fmt(v, 'var_removed_pct', '.1f')}%), "
+                     f"R^2 on eligible rows {_fmt(v, 'r2_pct', '.1f')}%, "
+                     f"D mean {_fmt(v, 'gap_mean', '+.3f')} sd {_fmt(v, 'gap_std', '.3f')}")
+        log.info(line)
+        self._last_kick_gap_refit = out
         return out
 
     def _direction_spread_means(self) -> tuple[float, float, float]:

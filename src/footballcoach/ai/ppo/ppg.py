@@ -1254,6 +1254,13 @@ class PPGMixin:
                     ))
                     _cycle_end_snapshots = _cycle_end_snapshots[-2:]
 
+                # Kick-gate-factored PPO: fit the kick-gap head D on this cycle's
+                # data with the final (post best-val-restore) network, BEFORE the
+                # checkpoint below, so PPO starts from it (ppo.kick_gate_factored.
+                # refit_epochs > 0 with mode shadow / on; a no-op otherwise).
+                if getattr(self, "kick_gap_head", None) is not None and getattr(self, "kick_gap_refit_epochs", 0) > 0:
+                    self._kick_gap_refit(train_batch, _n_base, val_batch_raw, _batch_size, label=_cycle_label)
+
                 # Checkpoint after EVERY cycle, not just once at the end -- a
                 # multi-rollout call can run a long time (each rollout alone can
                 # take a while at real ppg_rollout_steps sizes), so this bounds

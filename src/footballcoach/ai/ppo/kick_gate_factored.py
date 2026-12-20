@@ -16,10 +16,15 @@ a large move of the gate can no longer switch the kick heads' gradient off.
 
 Config ``ppo.kick_gate_factored`` (absent = off)::
 
-    {"mode": "off" | "shadow" | "on", "gap_lr": 1e-3, "gap_hidden": 64}
+    {"mode": "off" | "shadow" | "on", "gap_lr": 1e-3, "gap_hidden": 64,
+     "refit_epochs": 0, "refit_patience": 3, "refit_minibatch": 256}
 
 "shadow": D is trained and the probes are logged, the policy update is exactly
 today's. "on": the conditioned advantage and the split surrogate are used.
+refit_epochs > 0 (with mode shadow / on): the PPG value refit also fits D after
+every cycle (PPOUpdateMixin._kick_gap_refit), on that cycle's kick-eligible
+train rows with the final network's critic features, early-stopped on the
+held-out episodes, and logs the held-out go / no-go numbers (refit_report).
 """
 from __future__ import annotations
 
@@ -30,8 +35,9 @@ import torch
 import torch.nn as nn
 
 MODES = ("off", "shadow", "on")
-_KEYS = {"mode", "gap_lr", "gap_hidden"}
-DEFAULTS = {"mode": "off", "gap_lr": 1e-3, "gap_hidden": 64}
+_KEYS = {"mode", "gap_lr", "gap_hidden", "refit_epochs", "refit_patience", "refit_minibatch"}
+DEFAULTS = {"mode": "off", "gap_lr": 1e-3, "gap_hidden": 64, "refit_epochs": 0, "refit_patience": 3,
+            "refit_minibatch": 256}
 
 
 def parse_config(raw: Optional[dict]) -> dict:
@@ -159,7 +165,14 @@ def probe_stats(joint_ratio: torch.Tensor, rest_ratio: torch.Tensor, adv: torch.
 
 
 def summarise_probes(parts: list) -> dict:
-    """Totals of probe_stats dicts -> shares and the variance reduction."""
+    """Totals of probe_stats dicts -> shares and the noise reduction.
+
+    msq_removed_pct (primary): on kick rows, 100 * (1 - sum A_cond^2 / sum A^2)
+    of the NORMALISED advantages (centred on the whole batch's mean, as PPO uses
+    them): the kick params' policy-gradient noise scales with this second moment,
+    including the rows' common offset Q(s, kick) - V(s), which is exactly what D
+    removes. var_removed_pct (secondary): the same with variances centred on the
+    kick rows' own means, i.e. ignoring that offset."""
     if not parts:
         return {}
     tot = {k: sum(p[k] for p in parts) for k in parts[0]}
@@ -170,7 +183,101 @@ def summarise_probes(parts: list) -> dict:
     var_c = tot["c_sq"] / n - (tot["c_sum"] / n) ** 2
     return {"kick_rows": n, "joint_zero_pct": 100.0 * tot["joint_zero"] / n,
             "starved_pct": 100.0 * tot["starved"] / n,
+            "msq_removed_pct": 100.0 * (1.0 - tot["c_sq"] / tot["a_sq"]) if tot["a_sq"] > 0 else math.nan,
             "var_removed_pct": 100.0 * (1.0 - var_c / var_a) if var_a > 0 else math.nan}
+
+
+def fit_gap(head: nn.Module, opt: torch.optim.Optimizer, train: tuple, val: Optional[tuple], epochs: int,
+            patience: int, chunk: int, device) -> tuple[int, float]:
+    """Fit D by minibatch least squares on fixed features (pure; no trainer).
+    train / val = (features, k, p, adv) on kick-eligible rows (CPU tensors).
+    Early stopping on the val gap loss, best state restored; without val, all
+    epochs run. Returns (epochs run, best val loss or nan). Leaves head in eval mode."""
+    import copy
+    f_tr, k_tr, p_tr, a_tr = train
+    var_tr = float(a_tr.var())
+
+    def _val_loss() -> float:
+        if val is None or len(val[3]) < 2:
+            return math.nan
+        f, k, p, a = val
+        with torch.no_grad():
+            gap = torch.cat([head(f[i:i + chunk].to(device)).float().cpu() for i in range(0, len(f), chunk)])
+        return float(gap_loss(gap, k, p, a, torch.ones(len(a), dtype=torch.bool), float(a.var())))
+
+    head.eval()
+    best_loss, best_state, bad, done = _val_loss(), copy.deepcopy(head.state_dict()), 0, 0
+    for _ in range(epochs):
+        head.train()
+        perm = torch.randperm(len(a_tr))
+        for i in range(0, len(a_tr), chunk):
+            idx = perm[i:i + chunk]
+            gl = gap_loss(head(f_tr[idx].to(device)), k_tr[idx].to(device), p_tr[idx].to(device),
+                          a_tr[idx].to(device), torch.ones(len(idx), dtype=torch.bool, device=device), var_tr)
+            opt.zero_grad(set_to_none=True)
+            gl.backward()
+            opt.step()
+        done += 1
+        head.eval()
+        vl = _val_loss()
+        if math.isnan(vl):
+            continue
+        if math.isnan(best_loss) or vl < best_loss - 1e-4:
+            best_loss, best_state, bad = vl, copy.deepcopy(head.state_dict()), 0
+        else:
+            bad += 1
+            if bad >= patience:
+                break
+    if not math.isnan(best_loss):
+        head.load_state_dict(best_state)
+    head.eval()
+    return done, best_loss
+
+
+def refit_report(gap: torch.Tensor, k: torch.Tensor, p: torch.Tensor, adv: torch.Tensor, center: float = 0.0,
+                 n_boot: int = 200, seed: int = 0) -> dict:
+    """Held-out go / no-go numbers for a fitted D, on kick-ELIGIBLE rows only
+    (all inputs already restricted to them; raw advantage scale; ``center`` =
+    the mean advantage over the WHOLE batch, the centre PPO normalises with):
+
+    - msq_removed_pct (primary): on the rows that kicked (k = 1),
+      100 * (1 - sum (A_cond - center)^2 / sum (A - center)^2), A_cond = A -
+      (1 - p) D: the share of the kick params' policy-gradient noise (second
+      moment of their advantage, offset included) that D removes, = the PPO
+      probe of the same name; bootstrap 95% interval over those rows (ci_lo /
+      ci_hi). D = 0 gives exactly 0.
+    - var_removed_pct (secondary): the same with variances centred on the kick
+      rows' own mean (ignores the common offset Q(s, kick) - V(s)).
+    - r2_pct: 100 * (1 - sum (A - (k - p) D - center)^2 / sum (A - center)^2) over
+      all eligible rows: the share of the eligible rows' A^2 the regression
+      explains, relative to D = 0 (which gives exactly 0).
+    - kick_rows, eligible_rows, gap_mean, gap_std.
+    "Clearly helps" = ci_lo > 0."""
+    out = {"eligible_rows": int(len(adv)), "kick_rows": int((k > 0.5).sum())}
+    if len(adv) > 1:
+        sse = float(((adv - (k - p) * gap - center) ** 2).sum())
+        sst = float(((adv - center) ** 2).sum())
+        out["r2_pct"] = 100.0 * (1.0 - sse / sst) if sst > 0 else math.nan
+        out["gap_mean"], out["gap_std"] = float(gap.mean()), float(gap.std())
+    kick = k > 0.5
+    a, c = adv[kick].double() - center, (adv - (k - p) * gap)[kick].double() - center
+    if len(a) < 3 or float((a ** 2).sum()) <= 0:
+        return {**out, "msq_removed_pct": math.nan, "var_removed_pct": math.nan, "ci_lo": math.nan, "ci_hi": math.nan}
+    out["msq_removed_pct"] = 100.0 * (1.0 - float((c ** 2).sum()) / float((a ** 2).sum()))
+    out["var_removed_pct"] = 100.0 * (1.0 - float(c.var()) / float(a.var())) if float(a.var()) > 0 else math.nan
+    g = torch.Generator().manual_seed(seed)
+    boots = []
+    for _ in range(n_boot):
+        i = torch.randint(0, len(a), (len(a),), generator=g)
+        sa = float((a[i] ** 2).sum())
+        if sa > 0:
+            boots.append(100.0 * (1.0 - float((c[i] ** 2).sum()) / sa))
+    if boots:
+        b = torch.tensor(boots)
+        out["ci_lo"], out["ci_hi"] = float(b.quantile(0.025)), float(b.quantile(0.975))
+    else:
+        out["ci_lo"] = out["ci_hi"] = math.nan
+    return out
 
 
 # ----------------------------------------------------------------------------
@@ -186,6 +293,9 @@ def setup_trainer(trainer, raw_cfg: Optional[dict], inference_only: bool) -> Non
     cfg = parse_config(raw_cfg)
     trainer.kick_factored_mode = "off" if inference_only else cfg["mode"]
     trainer.kick_gap_head = trainer.kick_gap_opt = trainer.kick_value_capture = None
+    trainer.kick_gap_refit_epochs = int(cfg["refit_epochs"])
+    trainer.kick_gap_refit_patience = int(cfg["refit_patience"])
+    trainer.kick_gap_refit_minibatch = int(cfg["refit_minibatch"])
     if trainer.kick_factored_mode == "off":
         return
     if getattr(trainer, "separate_value_net", False):

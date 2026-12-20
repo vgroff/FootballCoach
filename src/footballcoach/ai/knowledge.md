@@ -2881,7 +2881,11 @@ Modes.
 - `shadow` trains D and logs `[kick factored]` with these fields:
   - kick rows whose joint ratio is in the zero-gradient region;
   - starved %: the joint ratio is zero-grad but the rest-only ratio is not;
-  - var(A) removed on kick rows (effectively D's R² there);
+  - the share of A² removed on kick rows. This uses normalised A, so it is
+    centred on the batch mean, and the kick rows' common offset
+    Q(s,kick) − V(s), which is most of what D removes, counts. The first
+    version used the kick-row-centred variance and would have scored an
+    offset-only D at about 0%;
   - D's mean and sd, and mean P(kick).
 - In `shadow`, the policy update is bit-identical to `off`.
   `test_kick_gate_factored_ppo.py` checks this, and the check was confirmed
@@ -2895,10 +2899,30 @@ Constraints.
   checkpoint without them loads into a zero head, so an old run resumes
   exactly as before.
 
+D fit in the value refit (`refit_epochs` > 0).
+
+- `ppg_value_refit` fits D after every cycle, before that cycle's checkpoint,
+  so PPO starts from it. It uses the cycle's kick-eligible rows and critic
+  features from the post-refit network.
+- The target is A = returns − values. Under `ppg_mc_returns` (on in the live
+  config) the stored advantages are zeros. A = returns − values is still a
+  valid target, because (k − p) is zero-mean given s, so any state-only
+  baseline in A drops out.
+- Held-out data: the live config holds no episodes out
+  (`ppg_val_episode_fraction` 0), so D holds out the last ~20% of the cycle's
+  rows, cut at an episode end.
+- D's minibatch is its own (`refit_minibatch`, 256). With the refit's large
+  batch it never got enough steps to beat early stopping.
+- It logs `[kick gap refit]` with the held-out share of A² removed on kick
+  rows and a bootstrap 95% CI.
+- Go / no-go: CI lower bound > 0 means launch PPO with `on`, else `shadow`.
+
 Untested expectations:
 
-- Shadow probes should show a material starved % and a positive
-  variance-removed share. If D explains nothing (variance removed ≈ 0 or
+- Kick rows are sparse after the gate softening, so D probably learns the
+  average gap first and its state dependence only slowly.
+- Shadow probes should show a material starved % and a positive share of A²
+  removed. If D explains nothing (A² removed ≈ 0 or
   negative), "on" only adds D's noise; don't switch it on.
 - The two clips let the joint probability move up to (1 + ε)² per row. The
   joint-KL early stop still bounds the update.

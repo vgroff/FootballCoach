@@ -60,9 +60,12 @@ Probes logged every update in shadow and on (`[kick factored]` line):
 - starvation: on rows that kicked (k = 1, eligible), the share whose JOINT ratio sits in PPO's
   zero-gradient region (A > 0 and r > 1 + eps, or A < 0 and r < 1 - eps) while the rest-only ratio does not;
   plus the plain joint clip share on those rows for scale.
-- variance: on eligible kick rows, 1 - var(A_cond) / var(A) (the share of the kick params' advantage variance
-  the conditioned baseline removes; on k = 1 rows A_cond = A - (1 - p) D, so this is effectively the D fit's
-  R^2 there. k = 0 rows barely change, A_cond = A + p D with p ~ 0.01-0.05).
+- noise removed: on eligible kick rows, 1 - sum A_cond^2 / sum A^2 of the NORMALISED advantages (centred on
+  the batch mean, as PPO uses them). The kick params' gradient noise scales with this second moment, and the
+  common offset Q(s, kick) - V(s) of kick rows is most of what D removes. (Corrected 2026-12-20: the first
+  version used the kick-row-centred variance, which ignores that offset and would score a D that learned only
+  the average gap at ~0%. That variance is still printed as a secondary number.) k = 0 rows barely change,
+  A_cond = A + p D with p ~ 0.01-0.05.
 - D summary: mean / std of D on eligible rows, mean p, the gap loss.
 
 ## Checkpoints
@@ -77,6 +80,37 @@ present (absent = fresh zero-init head: an old checkpoint resumes exactly as tod
   still bounds the update.
 - separate_value_net is not supported (raises).
 - Later: the same construction for the tackle gate; optionally the gate's own signal from D directly.
+
+## D fit in the value refit (`refit_epochs`, added 2026-12-20, user: "D fit sounds sensible")
+
+With `refit_epochs > 0` (mode shadow / on), `ppg_value_refit` fits D after every cycle, right after the best-val
+restore and before the cycle's checkpoint, so the PPO run starts from a fitted D:
+- rows: the cycle's kick-eligible train rows (the un-augmented copy), critic features from the network as it
+  stands after the value fit. Target A = returns - values (the rollout-time V): the GAE advantage in GAE mode,
+  G - V(s) under bc.ppg_mc_returns (TRUE in the live config; the stored "advantages" are zeros there, which an
+  end-to-end test caught). Valid either way: E[(k - p) A | s] / p(1 - p) = Q1 - Q0 for ANY state-only baseline
+  in A (E[k - p | s] = 0).
+- held-out: the refit's own held-out episodes when bc.ppg_val_episode_fraction > 0; it is 0.0 in the live
+  config, so D then holds out the last ~20% of the cycle's rows, cut at an episode end (also caught by the
+  end-to-end test).
+- `kick_gate_factored.fit_gap`: minibatch Adam on the precomputed features (`refit_minibatch`, default 256:
+  the refit's own batch size gave one step per epoch on small data, so D never moved before early stopping),
+  the head's own optimizer (carried into PPO), early stop on the held-out gap loss (patience
+  `refit_patience`), best state restored (so no signal -> D stays where it was).
+- log `[kick gap refit]`: train / HELD-OUT eligible and kick rows; held-out share of A^2 removed on kick rows with
+  a bootstrap 95% CI (and its value before the cycle); the kick-row-centred variance (secondary); R^2 = share of
+  the eligible rows' A^2 explained relative to D = 0; D mean / sd.
+- Go / no-go for the PPO launch: the last cycles' held-out CI lower bound > 0 -> "on", else "shadow".
+- Expectation (untested): P(kick) ~0.02 after the gate softening, so few kick rows per cycle; D probably learns
+  the average gap first (most of the A^2 benefit) and its state dependence only over the 25 cycles. A test with
+  ~100 eligible rows showed exactly that (D sd 0.06 vs a planted gap sd 1.2), so do not read a small "state
+  dependence" as a bug at low row counts.
+- Tests (test results as logged): planted gap 3.0 -> D 2.96, held-out A^2 removed 92% (CI 87..95, go);
+  pure noise -> -0.1% (CI -1.3..1.1, no go); own hold-out path -> D 3.01, 92%; real tiny rollout through
+  ppg_value_refit -> no signal, D restored to 0, checkpoint carries the head. `fit_gap` learns a
+  state-dependent gap on synthetic data (held-out corr > 0.9; shuffled-features mutation -> 0.05); the
+  refit's rows equal an independent recomputation (misalignment mutation caught); the refit changes nothing
+  but D.
 
 ## Rollout plan
 
