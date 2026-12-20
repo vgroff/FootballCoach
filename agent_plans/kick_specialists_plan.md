@@ -347,6 +347,13 @@ iteration ~2000 episodes per specialist + baseline ~10 min.
   User 2026-12-20: once the mean-action trend is flat at two consecutive checks, move on without waiting for
   confirmation if the user is not around (set selector_teacher.specialists to the latest iterN, launch112.ps1,
   then the end-to-end gate before any PPO); report when it starts.
+  Trend check at iteration 308 (mean-action evals, iterations 209-304, n 20, lag-1 corrected, per 10 it):
+  wildcard goals +0.43 +- 0.16 (24.7 -> 28.4%, ~1.3 points / 30 it) and true reward +0.023 +- 0.009 (-0.22 ->
+  -0.01): clearly still learning. Shooter goals +0.05 +- 0.15 (21.3 -> 21.2%) and passer goals -0.02 +- 0.20
+  (17.2 -> 17.2%): flat at mean actions over this window (the 184-284 rise was mostly before ~210). Training-
+  rollout context (sampled): passer completed +0.14 +- 0.09, shooter goals +0.14 +- 0.07 still creeping up.
+  Spreads at 308: sideways 2.0 / 2.6 / 2.2 deg (main 3.0), power sd 0.16 / 0.06 / 0.07. Decision: keep training
+  (the wildcard is moving fast; it is also the arm the selector picks most).
 - Kick-gate exploration at the PPO restart (user 2026-12-19: "reset the kick gate to ~0.1-0.9 so it can learn
   to use the new kicks"). Aim agreed: the refit improves kicks mostly at passer / wildcard states, mid-play
   where the main gate rarely fires (floor 1e-3), so PPO would rarely sample them. Against a 0.1 floor
