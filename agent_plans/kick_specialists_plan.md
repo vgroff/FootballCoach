@@ -319,6 +319,14 @@ iteration ~2000 episodes per specialist + baseline ~10 min.
   Decision: keep training (wildcard still at the user's 0.5-per-30 threshold); flagged the passer stall to the user.
   Method note: from here use the 100-iteration fit as the main trend test (2 SE ~0.07-0.08 / 10 it, i.e. it
   resolves ~0.25 points per 30 iterations), the 30-iteration fit only for recent changes.
+  Trend check at iteration 272. 30-it (242-272): all flat. Window means vs 250: wildcard goals 26.2 -> 26.1%, true
+  reward -0.152 -> -0.149, shooter goals 19.6 -> 19.4%, passer completed 55.2 -> 55.5%, passer goals 18.5 -> 18.4%.
+  100-it (172-272): wildcard goals +0.083 +- 0.081 / 10 it (slowed from +0.155 at 250; ~0.25 points / 30 it), true
+  reward +0.007 +- 0.005, passer completed +0.082 +- 0.071 (~0.25 / 30 it), shooter goals +0.061 +- 0.064 (flat),
+  passer goals flat. Every specialist now below the user's 0.5-per-30 threshold and the window means did not rise
+  this check (stall check 1 of 2 under the new 100-it test). Spreads at 272: sideways 2.2 / 2.9 / 2.5 deg (main
+  3.0), power sd 0.16 / 0.06 / 0.08. Decision: keep training one more check (~iter 292); if still not rising, pause
+  for the paired N vs N-40 eval, then propose moving on.
 - Kick-gate exploration at the PPO restart (user 2026-12-19: "reset the kick gate to ~0.1-0.9 so it can learn
   to use the new kicks"). Aim agreed: the refit improves kicks mostly at passer / wildcard states, mid-play
   where the main gate rarely fires (floor 1e-3), so PPO would rarely sample them. Against a 0.1 floor
