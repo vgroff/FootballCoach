@@ -304,6 +304,12 @@ iteration ~2000 episodes per specialist + baseline ~10 min.
   Power caveat (estimate, mine): ~50% of seeds have a takeover, so 1000 seeds ~ 500 states and 2 SE on goal %
   ~ 2 sqrt(discordance / 500) = 3-4 points at 10-20% discordant pairs: too coarse for a 1-point gain. Measure the
   real discordance on a first batch, then size seeds (probably 3000-5000) to resolve ~1 point before calling it.
+  Trend check at iteration 228 (iterations 198-228): mixed. Window means vs iter 205: wildcard goals 25.3 -> 25.8%
+  and true reward -0.208 -> -0.174 (slopes +0.57 +- 0.49 and +0.035 +- 0.030, moving), passer goals 18.4 -> 18.8%,
+  passer shaped 0.605 -> 0.615 (rising); passer completed 55.2 / 55.0 / 54.9% at 183 / 205 / 228 (stalled for two
+  checks), shooter goals 18.9 / 19.1 / 19.1% and shaped 0.159 / 0.165 / 0.164 (stalled). Not a stall overall:
+  the wildcard and passer goal rates still rise. Spreads at 228: sideways 2.5 / 3.1 / 2.9 deg (main 3.0), power sd
+  0.17 / 0.07 / 0.09: the passer's completion has plateaued while its spread keeps narrowing. Decision: keep training.
 - Kick-gate exploration at the PPO restart (user 2026-12-19: "reset the kick gate to ~0.1-0.9 so it can learn
   to use the new kicks"). Aim agreed: the refit improves kicks mostly at passer / wildcard states, mid-play
   where the main gate rarely fires (floor 1e-3), so PPO would rarely sample them. Against a 0.1 floor
