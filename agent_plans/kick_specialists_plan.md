@@ -359,6 +359,12 @@ iteration ~2000 episodes per specialist + baseline ~10 min.
   of pid 33900). selector_teacher.specialists = checkpoints/specialists_run11/iter326.pt. Selector refit run 112
   launched (launch112.ps1, pid 17388, log scratchpad/refit112.log), pinned config verified. Next: the end-to-end
   gate (eval_selector --student, per case), then the softening sweep, value refit + D fit, PPO.
+  Refit 112 finished 00:32 (3 cycles, ~11 min; checkpoints/phase2_run112/checkpoint_pretrained.pt). Selector rows
+  ~32.7k fitted / 3.7k held out, mix shooter 22% / passer 37% / wildcard 42%. Held-out median distance to the
+  selector's kick: angle 8.9 -> 5.2 (cycle 1) -> 4.6-4.8 deg (cycles 2-3, plateau), raw power 0.54 -> 0.14, raw
+  spin 0.35 -> 0.20. Rest of the policy: task KL ~0.03, P(kick) 0.156 unchanged, move err 0.4 deg. The angle
+  plateau (~4.8 deg) is wider than the specialists' own spread (2-2.6 deg): may cost some of their benefit
+  (guess; the end-to-end gate measures it). Gate eval started 00:55 (scratchpad/gate112.json / .log).
 - Kick-gate exploration at the PPO restart (user 2026-12-19: "reset the kick gate to ~0.1-0.9 so it can learn
   to use the new kicks"). Aim agreed: the refit improves kicks mostly at passer / wildcard states, mid-play
   where the main gate rarely fires (floor 1e-3), so PPO would rarely sample them. Against a 0.1 floor
