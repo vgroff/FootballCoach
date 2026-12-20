@@ -287,6 +287,10 @@ iteration ~2000 episodes per specialist + baseline ~10 min.
   shooter goals 17.2 / 17.9 / 18.1 / 18.9%, wildcard goals 23.7 / 24.3 / 24.7 / 25.2% at iters 116/138/160/183),
   i.e. slow real gains (~+1 point per 20 iterations). Spreads at 183: sideways 3.1 / 3.7 / 3.4 deg (main 3.0),
   power sd 0.19 / 0.10 / 0.10. Decision: keep training.
+  Stopping rule revised (user 2026-12-20, after I suggested stopping at ~200): the per-check slope test is too
+  insensitive to ~0.5-1 point per 30 iterations, which the user counts as clear learning. New rule: keep training
+  while the 30-iteration window means (passer completed, shooter / wildcard goals, shaped / true rewards) keep
+  rising from check to check; move on only when they stall (no rise beyond noise across two consecutive checks).
 - Kick-gate exploration at the PPO restart (user 2026-12-19: "reset the kick gate to ~0.1-0.9 so it can learn
   to use the new kicks"). Aim agreed: the refit improves kicks mostly at passer / wildcard states, mid-play
   where the main gate rarely fires (floor 1e-3), so PPO would rarely sample them. Against a 0.1 floor
