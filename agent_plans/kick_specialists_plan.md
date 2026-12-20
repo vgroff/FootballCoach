@@ -344,6 +344,9 @@ iteration ~2000 episodes per specialist + baseline ~10 min.
   New stop test: spec_eval_trend.py over the last 100 iterations; keep training while any specialist's mean-action
   goal % or true reward rises beyond 2 SE at >= ~0.5 points / 30 it; when none does at two consecutive checks,
   propose moving on to the user. Decision at 284: keep training.
+  User 2026-12-20: once the mean-action trend is flat at two consecutive checks, move on without waiting for
+  confirmation if the user is not around (set selector_teacher.specialists to the latest iterN, launch112.ps1,
+  then the end-to-end gate before any PPO); report when it starts.
 - Kick-gate exploration at the PPO restart (user 2026-12-19: "reset the kick gate to ~0.1-0.9 so it can learn
   to use the new kicks"). Aim agreed: the refit improves kicks mostly at passer / wildcard states, mid-play
   where the main gate rarely fires (floor 1e-3), so PPO would rarely sample them. Against a 0.1 floor
