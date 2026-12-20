@@ -291,6 +291,9 @@ iteration ~2000 episodes per specialist + baseline ~10 min.
   insensitive to ~0.5-1 point per 30 iterations, which the user counts as clear learning. New rule: keep training
   while the 30-iteration window means (passer completed, shooter / wildcard goals, shaped / true rewards) keep
   rising from check to check; move on only when they stall (no rise beyond noise across two consecutive checks).
+  Confirmation before proposing a stop (user 2026-12-20: "we've got time... let's do it properly and be sure"):
+  pause the run, paired eval (same >= 1000 seeds) of the latest iterN vs iter(N-40); only a gain within noise on
+  passer completed and the goal rates counts as stalled. Then propose the move to the user, don't launch.
 - Kick-gate exploration at the PPO restart (user 2026-12-19: "reset the kick gate to ~0.1-0.9 so it can learn
   to use the new kicks"). Aim agreed: the refit improves kicks mostly at passer / wildcard states, mid-play
   where the main gate rarely fires (floor 1e-3), so PPO would rarely sample them. Against a 0.1 floor
