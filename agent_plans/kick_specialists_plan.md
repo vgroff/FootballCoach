@@ -299,6 +299,11 @@ iteration ~2000 episodes per specialist + baseline ~10 min.
   rewards passer 0.597 -> 0.605, shooter 0.159 -> 0.165, wildcard -0.214 -> -0.208 (all small, likely within noise).
   First check with the means not clearly rising (stall check 1 of 2). Spreads at 205: sideways 2.8 / 3.4 / 3.1 deg
   (shooter now below the main net's 3.0), power sd 0.18 / 0.08 / 0.09. Decision: keep training; next check ~iter 225.
+  Paired stall check tooling: eval_selector.py --specialists iterN (same --seeds / --seed-base for both) then
+  scratchpad/paired_iter_compare.py OLD.json NEW.json (per-state differences, 2 SE; self-check gives 0 / 0).
+  Power caveat (estimate, mine): ~50% of seeds have a takeover, so 1000 seeds ~ 500 states and 2 SE on goal %
+  ~ 2 sqrt(discordance / 500) = 3-4 points at 10-20% discordant pairs: too coarse for a 1-point gain. Measure the
+  real discordance on a first batch, then size seeds (probably 3000-5000) to resolve ~1 point before calling it.
 - Kick-gate exploration at the PPO restart (user 2026-12-19: "reset the kick gate to ~0.1-0.9 so it can learn
   to use the new kicks"). Aim agreed: the refit improves kicks mostly at passer / wildcard states, mid-play
   where the main gate rarely fires (floor 1e-3), so PPO would rarely sample them. Against a 0.1 floor
