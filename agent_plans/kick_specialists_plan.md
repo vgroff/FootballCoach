@@ -490,3 +490,21 @@ Goals at S = 1 / 0.8 / 0.7 / 0.6:
 - Defender / keeper specs: unchanged.
 
 The cost rises steadily with softening; there is no clear elbow. Pick S = 0.8: the plan's prior, the user's ~0.02 median P(kick), and the cheapest softened point. The sampled cost (-5 pts 2v2) is the exploration price; mean actions are unchanged by S ("sharpen slowly": judge at mean actions).
+
+Free play, deterministic (compare_evals.py, 460 episodes per spec), ckpt16 -> run113:
+- Better vs neural opponents: all_neural_2v2 63.5 -> 72.8%, all_neural 65.7 -> 69.6%.
+- Worse vs the rules defenders: attacker_vs_rules 78.0 -> 73.5%, attackers_vs_rules_2v2 81.1 -> 77.8%.
+- Rest flat: p1 0.913 -> 0.975, keeper / defender specs unchanged or better.
+- Guess (untested): the specialists were trained against the main network's own defenders, so the selector's kicks suit neural defenders.
+- Taken as a pass with a caveat (attacking-spec average about +1 pt). Watch the vs-rules attacker specs in PPO.
+
+Value refit run114 (04:23-04:51; --ppg-refit-only 6 cycles from run113, --reset-bernoullis kick 0.8, others 1.0, kick_gate_factored shadow refit_epochs 50):
+- Value MSE vs MC returns about 1% better per cycle. R2 ~0.33 on these softened-gate rollouts (pred std 1.5 vs target 2.7), much lower than the usual ~0.75. Noted, not chased.
+- kl_train ~0.01.
+- D held-out share of A^2 removed on kick rows, cycles 1-6: 2.5 / 2.8 / 1.5 / 1.7 / 1.6 / 2.3%. Last three CIs 0.5..2.9, 0.3..3.0, 1.4..3.2. D mean -0.85, sd 0.7.
+- GO: kick_gate_factored mode on for PPO.
+
+PPO run115 launched 04:51 (launch115.ps1, pid 28012; --checkpoint phase2_run114/checkpoint_pretrained.pt --checkpoint-dir phase2_run115 --total-steps 300000000). Pinned config verified (kick_modes 3, kick_gate_factored on); D restored from the refit.
+- First [kick factored] line: A^2 removed on kick rows 3.0%; joint ratio in the zero-grad region 24% of kick rows; starved 6.4%.
+- Log quirk: "kick rows N of M eligible" sums N over all minibatches x epochs but counts M once. ~12% of eligible rows kick, consistent with the refit.
+- Watch: mode_agreement.py on each checkpoint (routing drift); vs-rules attacker specs; [kick factored] starvation.
