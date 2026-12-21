@@ -438,3 +438,15 @@ iteration ~2000 episodes per specialist + baseline ~10 min.
   (1 - p) Q0; gate signal Q1 - Q0 (option: use it directly, low variance but biased by Q errors). TD form for
   conditioned heads: r + gamma V(s') - Q(s, k). Rows where a kick cannot take effect: V only. Q1 is data-poor
   (kick rows): shared trunk, detached like the specialists' heads. Same logic later for the tackle gate.
+
+### 2026-12-21: gate eval for refit 112 + capacity probes
+
+End-to-end gate (1000 seeds, 491 two-attacker takeover states, paired), student = run112 checkpoint_pretrained:
+- all: student 27.5% goals vs selector 30.3% (-2.9 +- 4.3 pts); main_mean (ckpt16) 24.6%.
+- passer case (n=224): -2.7 +- 6.8. wildcard case (n=178): +1.1 +- 6.6. shooter case (n=89): -11.2 +- 10.1.
+- Gate NOT passed: the shooter case is clearly behind; the others are within noise.
+
+Direction-only offline probes on 134,677 recorded states (exec net only, unanchored, 10 epochs, lr 3e-4):
+- passer-only target: 12.4 -> 0.77 deg held-out median within a few epochs (train 0.75). The net can copy one specialist easily.
+- selector target: 5.38 -> 4.41 deg (train 4.34), shooter-chosen rows still ~6.4 deg. Train == held-out, so no overfitting.
+- Conclusion: not capacity and not generalisation. The hard argmax switch between specialists (a discontinuous target) is what the student can't fit; near switch boundaries it averages two very different kicks.
