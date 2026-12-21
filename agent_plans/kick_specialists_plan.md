@@ -467,3 +467,26 @@ Refit run113 = run112's command with modes on, plus selector min_attackers 1, so
 - Refit: teacher forcing on the selector's rows, mode CE, and the other modes' kick-only KL to their own specialists.
 
 Known risk for PPO (untested): the mode head gets no PPO gradient (argmax), so routing can drift as the trunk moves. Monitor mode agreement with the selector on recorded states at PPO checkpoints.
+
+Refit 113 results (finished 03:30, 3 cycles):
+- Held-out selector rows: median angle 3.58 -> 3.28 -> 3.06 deg (run112: 4.6-4.8). Raw power 0.16, raw spin 0.09. Mode wrong (kick-weighted) ~22%.
+- Mode-agreement probe (scratchpad mode_agreement.py, recorded states):
+  - agreement 77.3% (recall shooter 66 / passer 90 / wildcard 66%);
+  - median angle 3.22 deg (run112 5.35; that is also run112 loaded with migrated modes = all mode 0, a plumbing check), mean 8.7 deg.
+
+Gate 113 (eval_selector, 1000 seeds; the student_kick arm needed keep_kick_modes, see commit 4138678; drop_kick_modes' guard caught it):
+- two attackers all: student 30.8% vs selector 30.3% (+0.4 +- 4.2); main_mean 24.6%.
+- passer case +5.4 +- 6.6; shooter -5.6 +- 7.9 (run112 -11.2); wildcard -2.8 +- 6.9.
+- one attacker: -2.6 +- 7.1.
+- Read: matches the selector overall, every case within noise. Gate passed on the kick evals; free play vs ckpt16 is being checked.
+
+Kick-gate softening sweep on run113 (scratchpad soft_sweep.py; SAMPLED play, kick_logit layer x S, 460 episodes per spec, same seeds).
+Goals at S = 1 / 0.8 / 0.7 / 0.6:
+- attackers_vs_rules_2v2: 64.1 / 58.9 / 55.4 / 48.7
+- all_neural_2v2: 50.4 / 44.3 / 40.2 / 37.2
+- attacker_vs_rules: 66.3 / 65.0 / 62.6 / 58.0
+- attacker_vs_ai_keeper: 56.3 / 53.5 / 52.4 / 49.8
+- p1 reward: 0.573 / 0.497 / 0.442 / 0.395
+- Defender / keeper specs: unchanged.
+
+The cost rises steadily with softening; there is no clear elbow. Pick S = 0.8: the plan's prior, the user's ~0.02 median P(kick), and the cheapest softened point. The sampled cost (-5 pts 2v2) is the exploration price; mean actions are unchanged by S ("sharpen slowly": judge at mean actions).
