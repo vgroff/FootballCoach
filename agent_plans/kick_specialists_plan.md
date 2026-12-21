@@ -508,3 +508,16 @@ PPO run115 launched 04:51 (launch115.ps1, pid 28012; --checkpoint phase2_run114/
 - First [kick factored] line: A^2 removed on kick rows 3.0%; joint ratio in the zero-grad region 24% of kick rows; starved 6.4%.
 - Log quirk: "kick rows N of M eligible" sums N over all minibatches x epochs but counts M once. ~12% of eligible rows kick, consistent with the refit.
 - Watch: mode_agreement.py on each checkpoint (routing drift); vs-rules attacker specs; [kick factored] starvation.
+
+### 2026-12-21 14:10: kick modes dropped (user: "I don't like having the extra head")
+
+PPO run115 (mode network) stopped at checkpoint68 (~34M steps); ppo.kick_modes 3 -> 0. The code stays, opt-in, default off.
+
+Deterministic free play, single-head selector refit run112 vs ckpt16 (compare_evals.py):
+- Better: all_neural_2v2 63.5 -> 72.8%; all_neural 65.7 -> 73.7%; attacker_vs_ai_keeper 64.1 -> 66.5%; p1 reward 0.913 -> 0.995.
+- About level: attackers_vs_rules_2v2 81.1 -> 82.4%; attacker_vs_rules 78.0 -> 77.8%.
+- The vs-rules drop seen with run113 (modes) is NOT there, so it came from the mode network.
+
+User: since it beats the pre-specialist network, just let it train (no further selector-fit work).
+- Value refit run116 from run112 launched 14:19 (same recipe as run114: S=0.8, D shadow refit_epochs 50).
+- Then PPO run117 from it, kick_gate_factored on/shadow by the D CI.
