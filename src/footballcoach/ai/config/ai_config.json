@@ -123,7 +123,7 @@
       1,
       0.5
     ],
-    "role_eval_every_n_rollouts": 1,
+    "role_eval_every_n_rollouts": 2,
     "role_eval_every_n_by_spec": {
       "all_neural": 5,
       "all_neural_2v2": 5,
@@ -204,9 +204,9 @@
     "max_grad_norm": 25,
     "_comment_max_grad_norm_20260929": "4.0 -> 25 promoting wave-2's baseline2 recipe to permanent (see _comment_n_epochs_20260929). Loosens the main clip group substantially -- move_dir/kick_dir stay on their own direction_max_grad_norm group, untouched.",
     "direction_max_grad_norm": 4.0,
-    "learning_rate": 3e-05,
+    "learning_rate": 5e-05,
     "direction_learning_rate": 3e-05,
-    "value_learning_rate": 3e-05,
+    "value_learning_rate": 5e-05,
     "_comment_learning_rate_20260923": "All three cut 5e-5 -> 3e-5 (and ppg_lr to match, see bc.ppg_lr below) for the run309b -> run310 restart at 100M steps: user's hypothesis is the per-iteration jitter (loss/entropy/KL wobble visible in the graphs) is partly just LR-scale noise, not a signal worth chasing, and a lower LR should smooth it out without materially slowing progress. Untested -- watch whether iteration-to-iteration noise actually drops and whether progress (eval win%, kappa/sigma sharpening rate) slows disproportionately.",
     "n_epochs": 6,
     "_comment_n_epochs_20261122": "10 -> 6 (user's call, 2026-11-22, for the next PPO launch): the distill refit's held-out episodes showed 10 epochs per rollout memorising it (held-out KL best at epoch 1-2, fit rows kept falling); PPO's clip limits that less sharply but target_kl 2.0 never triggers, so all 10 epochs always ran. PPO setups commonly use 3-10.",

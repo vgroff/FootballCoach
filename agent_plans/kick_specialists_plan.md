@@ -541,3 +541,44 @@ Share of episodes with >= 1 completed pass:
 Kick gate check: P(kick=1 | opportunity) per decision 10.5 -> 9.7-9.9% over run117 and 10.4 -> 9.9% over run115's 68 checkpoints. Not resharpening.
 
 PPO run118 launched 17:40 from run117/checkpoint9.pt (launch118.ps1, pid 26180). Pinned config verified (kick_modes 0, kick_gate_factored on); D restored.
+
+### 2026-12-21 23:04: run118 review, loosening sweep, PPO run119
+
+Run118 (17.5M steps, 36 checkpoints of 0.5M):
+- Stable but slow: KL ~0.008 per update, ratio clip 2.7%, 0% grad clipping.
+- Spreads and gates flat. Value loss 0.53-0.55, pre-update ~= post-update. Evals flat.
+- 17.5M steps is under the 20-30M window gains usually need, so "flat" is not stagnation yet.
+- Episode replay: 35% of each rollout. Replayed phase-2 seeds score lower on replay (1.15 -> 0.71) = regression to the mean (selected on |adv|), not harm.
+- Evals took ~45% of wall time (150 of 335 s per checkpoint).
+
+User: raise LR (<= 5e-5), cut eval time, loosen heads to the performance elbow, then restart.
+
+Changes for run119 (config):
+- learning_rate and value_learning_rate 3e-5 -> 5e-5. direction_learning_rate stays 3e-5: kick_dir already has the largest per-head KL.
+- eval.role_eval_every_n_rollouts 1 -> 2. All-neural specs become every 10 rollouts.
+- n_epochs stays 6 (one change at a time). Try 8 after ~10M steps if KL, clip rate and ratio spikes stay calm.
+
+Loosening sweep on run118/checkpoint36 (scratchpad/loosen_sweep.py, generalising soft_sweep.py):
+- Sampled play, 460 episodes per spec (920 for phase 1).
+- Gates: logit layer scaled by v. Spreads: angular std / sigma multiplied by v.
+- Columns are drops vs base, as (phase-1 win, mean of 5 attacking goal specs):
+
+| head | v | drop | v | drop |
+|---|---|---|---|---|
+| kick gate | 0.8 | -0.8 / -3.7 | 0.6 | -2.8 / -11.2 |
+| exec_move gate | 0.8 | -3.6 / +0.1 | 0.6 | -9.8 / -2.2 |
+| sprint gate | 0.8 | -1.6 / -0.3 | 0.6 | -3.6 / -0.5 |
+| move kappa | 1.5 | -4.5 / -1.6 | 2.0 | -7.3 / -3.1 |
+| kick kappa | 1.5 | -0.8 / -4.1 | 2.0 (3.0) | -1.2 / -7.6 (-14.5) |
+| kick z sigma | 1.5 | -0.7 / -1.6 | 2.0 | -1.4 / -5.4 |
+| power sigma | 1.5 | -1.5 / -0.8 | 2.0 | -2.5 / -2.0 |
+| spin sigma | 1.5 | -0.3 / -0.2 | 2.0 | -2.0 / -0.5 |
+
+- Kick aim and the kick gate are steep. Spin, power and sprint are nearly free.
+- Combined candidates:
+  - A (kick 0.9, exec 0.9, sprint 0.8, move 1.25, kick_k 1.2, z 1.3, power 1.5, spin 2): -6.6 / -5.0.
+  - B (kick 0.9, sprint 0.8, move 1.15, kick_k 1.15, z 1.2, power 1.5, spin 2): -3.7 / -4.2.
+- Chose B (budget ~5).
+- Eval sampling is seeded (two base runs identical), so the arms are paired on common random numbers.
+
+PPO run119 launched 23:04 from checkpoints/loosened/run118_ckpt36_B.pt (run118/checkpoint36 + B, made by scratchpad/make_loosened_ckpt.py, round-trip checked). launch119.ps1, pid 28568. Pinned config verified.
