@@ -521,3 +521,23 @@ Deterministic free play, single-head selector refit run112 vs ckpt16 (compare_ev
 User: since it beats the pre-specialist network, just let it train (no further selector-fit work).
 - Value refit run116 from run112 launched 14:19 (same recipe as run114: S=0.8, D shadow refit_epochs 50).
 - Then PPO run117 from it, kick_gate_factored on/shadow by the D CI.
+
+### 2026-12-21 17:40: pass rate probe, PPO run118
+
+Pass probe (scratchpad/pass_count.py). Possession is read at each decision; a completed pass = holder attacker <-> attacker_2 with no opponent touch in between. 460 episodes per cell. Run117 was paused at checkpoint9 for it.
+
+Share of episodes with >= 1 completed pass:
+
+| network | vs rules, det | all-neural, det | vs rules, sampled | all-neural, sampled |
+|---|---|---|---|---|
+| ckpt16 | 8.7% | 7.8% | 15.7% | 20.0% |
+| run112 | 6.1% | 9.6% | 18.5% | 24.3% |
+| run117/ckpt9 | 5.2% | 5.2% | 17.2% | 18.7% |
+
+- vs rules, sampled: goal 82-89% with a pass vs 66-68% without (selection caveat).
+- The refit improved WHAT kick is played, not WHEN: the main network's own gate rarely fires in passing states.
+- User (UI): the passes are weak and B doesn't run onto them. Their call: keep the kick gate loose so kicks keep being tried, and let PPO improve them.
+
+Kick gate check: P(kick=1 | opportunity) per decision 10.5 -> 9.7-9.9% over run117 and 10.4 -> 9.9% over run115's 68 checkpoints. Not resharpening.
+
+PPO run118 launched 17:40 from run117/checkpoint9.pt (launch118.ps1, pid 26180). Pinned config verified (kick_modes 0, kick_gate_factored on); D restored.
