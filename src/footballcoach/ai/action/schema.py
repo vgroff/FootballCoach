@@ -16,6 +16,7 @@ Two-level structure:
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Optional
 
 import numpy as np
 
@@ -149,6 +150,15 @@ class ExecutionHeadsRaw:
     tackle_attempt_logit: "torch.Tensor"   # (batch, 1) Bernoulli
 
     value: "torch.Tensor"                  # (batch, 1) critic value estimate
+
+    # Kick modes (ppo.kick_modes > 0, agent_plans/kick_specialists_plan.md
+    # "Kick modes"); None when off. The kick fields above are then the ROUTED
+    # mode's (argmax of kick_mode_logit); these carry every mode's raw output
+    # so a loss can train each mode (execution_network.route_kick_modes).
+    kick_mode_logit: Optional["torch.Tensor"] = None              # (batch, M)
+    kick_direction_modes: Optional["torch.Tensor"] = None         # (batch, M, 3) raw (unnormalized)
+    kick_power_modes: Optional["torch.Tensor"] = None             # (batch, M, 1) raw
+    kick_spin_modes: Optional["torch.Tensor"] = None              # (batch, M, spin dim) raw
 
 
 # ---------------------------------------------------------------------------

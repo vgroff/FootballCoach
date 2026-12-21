@@ -2845,6 +2845,47 @@ dual-clip off, `_loss_ratio` is plain `exp()`, so vanilla PPO is unchanged,
 overflow crash included. The raw ratio is still what the ratio-spike,
 clip-fraction and ratio-histogram diagnostics report.
 
+## Kick modes (`ppo.kick_modes`, 2026-12-21)
+
+`ppo.kick_modes` = M > 0 gives the execution network M copies of the kick
+direction / power / spin heads plus an M-way mode head (`kick_mode_logit`);
+the kick it plays is the argmax mode's (`execution_network.route_kick_modes`).
+0 (default) = the single kick head, unchanged. The single heads stay in the
+network (unused while modes are on) so checkpoints migrate in and out.
+
+Why (agent_plans/kick_specialists_plan.md "Kick modes"): the selector refit
+(run112) left the student ~4.5-5 deg from the selector's kick, worst where the
+selector chose the shooter (10 deg, gate -11 goal pts on those states). Offline
+probes on 134k recorded states showed this was not capacity: the same network
+fits ONE specialist to 0.8 deg (train = held-out), but fitting the selector's
+hard argmax across specialists plateaus at ~4.4 deg. A smooth head averages
+two very different kicks near the switch. A 3-way classifier on the trunk
+learns the selector's choice to 83% held-out, and its mistakes are near-ties
+(mean regret 0.027 outcome units vs a mean margin of 0.34).
+
+- **Migration** (`checkpoint_io.migrate_kick_modes`): a single-head checkpoint
+  loaded into a mode network gets every mode = a copy of its kick head and a
+  zero mode head (argmax ties -> mode 0). Same kick, bit for bit (checked on
+  ckpt16). The other way round (mode checkpoint, modes off) loads the stale
+  single head with a warning.
+- **Specialists** are single-head networks: `specialists_from_trainer` calls
+  `drop_kick_modes()` on each copy, which refuses if the modes were trained.
+- **Refit** (`distill_pretrain.kick_mode_terms`, `selector_teacher` with a
+  kick-modes student, mode i = SPECIALISTS[i]):
+  - On the selector's rows the KL's kick heads are routed by the selector's
+    choice (teacher forcing).
+  - `mode_ce_weight` x CE(mode head, choice), weighted like a KL head.
+  - `other_modes_weight` x a kick-only KL of every other mode to its own
+    specialist's kick, so each mode is a whole specialist and a misrouted
+    near-tie still plays a good kick.
+  - Defaults 1/1. The report line's `mode_wrong` is the argmax error rate.
+- **PPO**: the routed kick is the action, so sampling, log-probs and the
+  KLs are unchanged. The routed mode's heads get the gradient. The mode head
+  gets none (argmax), so routing can drift as the trunk moves. Untested risk:
+  watch with a mode-agreement probe on recorded states.
+  - `kick_direction_modes.*` is in the kick-direction param group.
+  - y-mirroring flips every mode.
+
 ## Kick-gate-factored PPO (`ppo.kick_gate_factored`, 2026-12-19)
 
 Plan and derivation: `agent_plans/kick_gate_factored_plan.md`. Code:

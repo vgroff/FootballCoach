@@ -356,4 +356,10 @@ def specialists_from_trainer(trainer, cfg: dict, names) -> dict:
     trainer.decision_net.eval()
     trainer.execution_net.eval()
     copies = {name: copy.deepcopy(trainer.execution_net) for name in names}
+    for c in copies.values():
+        # Specialists are single-kick-head networks (their saved states have no
+        # kick modes); a main network migrated to ppo.kick_modes still plays its
+        # single head's kick, which is what each copy keeps. Refuses trained modes.
+        if getattr(c, "kick_modes", 0):
+            c.drop_kick_modes()
     return {name: SpecialistPolicy(trainer, copies[name], cfg, has_run=name in RUN_ARMS) for name in names}

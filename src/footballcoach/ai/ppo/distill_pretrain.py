@@ -148,8 +148,8 @@ def kick_only_counterfactuals(trainer, data: dict, anchor: dict, teachers: dict,
 
 
 _DATA_TENSORS = ("returns", "target_phase", "value_w", "kl_w", "is_cf", "bc_w", "bc_labels", "bc_pass", "bc_run",
-                 "bc_kick")
-_DATA_DICTS = ("obs", "anchor", "actions")
+                 "bc_kick", "sel_choice")
+_DATA_DICTS = ("obs", "anchor", "actions", "sel_kicks")     # sel_*: kick-modes selector rows only
 
 
 def concat_data(parts: list) -> dict:
@@ -159,7 +159,8 @@ def concat_data(parts: list) -> dict:
         return parts[0]
     out = {k: torch.cat([p[k] for p in parts]) for k in _DATA_TENSORS if k in parts[0]}   # a minibatch carries fewer
     for d in _DATA_DICTS:
-        out[d] = {k: torch.cat([p[d][k] for p in parts]) for k in parts[0][d]}
+        if d in parts[0]:
+            out[d] = {k: torch.cat([p[d][k] for p in parts]) for k in parts[0][d]}
     return out
 
 
@@ -419,6 +420,56 @@ def taught_rows(mb: dict) -> torch.Tensor:
     return t | (mb["bc_kick"] > 0) if "bc_kick" in mb else t
 
 
+_KICK_MODE_KL_HEADS = ("kick_dir", "kick_power", "kick_spin")
+
+
+def kick_mode_terms(trainer, d, e, mb: dict, kl_fn) -> tuple:
+    """Kick modes on the selector's rows (specialists/refit.py "Kick modes";
+    a student built with ppo.kick_modes, data with ``sel_choice``). Returns
+    (heads, extra loss, stats): the heads routed by the selector's choice on
+    its rows (the main KL then trains the chosen mode on its own label),
+    plus mode_ce_weight x CE(mode head, choice) (weighted like a KL head) and other_modes_weight x the
+    kick-only KL of every NOT-chosen mode to its own specialist's kick,
+    normalised like the main KL (the same kl_w row weights). ``kl_fn(e, anchor,
+    w, head_row_weights)`` -> the KL. Off (heads unchanged, loss 0) without modes or rows."""
+    import torch.nn.functional as F
+    from footballcoach.ai.models.execution_network import route_kick_modes
+    zero = torch.zeros((), device=mb["kl_w"].device)
+    if getattr(e, "kick_mode_logit", None) is None or "sel_choice" not in mb:
+        return e, zero, {}
+    c = mb["sel_choice"]
+    rows = c >= 0
+    if not bool(rows.any()):
+        return e, zero, {}
+    from footballcoach.ai.ppo.rollout_buffer import HEAD_LP_KEYS
+    routed = route_kick_modes(e, torch.where(rows, c, e.kick_mode_logit.argmax(dim=-1)))
+    # CE weighted like a KL head (kl_w per row, over the minibatch's kl_w sum), so
+    # mode_ce_weight 1 = one more head of the KL, not a separate loss on a few rows.
+    w = mb["kl_w"].float()
+    ce_rows = F.cross_entropy(e.kick_mode_logit[rows].float(), c[rows], reduction="none")
+    ce = (ce_rows * w[rows]).sum() / w.sum().clamp(min=1e-12)
+    sel = getattr(trainer, "_selector_mode_weights", None) or {}
+    loss = float(sel.get("mode_ce_weight", 1.0)) * ce
+    other_w = float(sel.get("other_modes_weight", 1.0))
+    if other_w > 0.0:
+        keys = ("kick_direction", "kick_power", "kick_spin")
+        for m in range(e.kick_mode_logit.shape[-1]):
+            other = (rows & (c != m)).float()
+            if not bool(other.any()):
+                continue
+            em = route_kick_modes(e, torch.full_like(c, m))
+            anchor = dict(mb["anchor"])
+            for k in keys:
+                if k in anchor and k in mb["sel_kicks"]:
+                    anchor[k] = torch.where(other.bool().reshape((-1,) + (1,) * (anchor[k].dim() - 1)),
+                                            mb["sel_kicks"][k][:, m], anchor[k])
+            hw = {h: (other if h in _KICK_MODE_KL_HEADS else torch.zeros_like(other))
+                  for h in HEAD_LP_KEYS}
+            loss = loss + other_w * kl_fn(em, anchor, mb["kl_w"], hw)
+    acc = float((e.kick_mode_logit[rows].argmax(dim=-1) == c[rows]).float().mean())
+    return routed, loss, {"mode_ce": float(ce_rows.detach().mean()), "mode_acc": acc}
+
+
 def minibatch_loss(trainer, mb: dict, ret_std: float, kl_coef: float, value_coef: float,
                    bc_label_smoothing: float = 0.0, taught_row_kl_cap: Optional[float] = None,
                    taught_kl_cap_per_head: bool = False) -> tuple:
@@ -438,6 +489,12 @@ def minibatch_loss(trainer, mb: dict, ret_std: float, kl_coef: float, value_coef
     (agent_plans/passing_2v2.md part 9)."""
     d, e = _student_forward(trainer, mb["obs"])
     globals_ = kl_globals(trainer)
+    # Kick modes: route the selector's rows by its choice; mode CE + other modes' KL (0 when off).
+    e, mode_loss, _ = kick_mode_terms(
+        trainer, d, e, mb,
+        lambda em, anchor, w, hw: trainer._ppg_kl_penalty(
+            d, em, anchor, globals_, mb["actions"], mb["obs"]["exists_mask"], row_weights=w,
+            detach_spread=True, soft_action_weights=True, forward_kl=True, head_row_weights=hw)[0])
     def _kl(w, **kw):
         return trainer._ppg_kl_penalty(
             d, e, mb["anchor"], globals_, mb["actions"], mb["obs"]["exists_mask"],
@@ -481,7 +538,8 @@ def minibatch_loss(trainer, mb: dict, ret_std: float, kl_coef: float, value_coef
     gate = gate_logit_edge_penalty(e, float(getattr(trainer, "gate_logit_edge_penalty_coef", 0.0)),
                                    float(getattr(trainer, "gate_logit_edge_p", 1e-4)))
     spin = pass_spin_loss(trainer, e, mb) if "bc_pass" in mb else 0.0
-    return kl_coef * (kl_train + spin) + value_coef * vloss + bc + mag + edge + gate, vloss, kl, bc_logged
+    return (kl_coef * (kl_train + spin + mode_loss) + value_coef * vloss + bc + mag + edge + gate,
+            vloss, kl, bc_logged)
 
 
 def _slice(data: dict, idx: torch.Tensor, device) -> dict:
@@ -498,6 +556,9 @@ def _slice(data: dict, idx: torch.Tensor, device) -> dict:
         "bc_run": data["bc_run"][idx].to(device),
         # Absent in data built before the selector teacher (older dumps): no kick rows.
         "bc_kick": (data["bc_kick"][idx] if "bc_kick" in data else torch.zeros(len(idx))).to(device),
+        **({"sel_choice": data["sel_choice"][idx].to(device),
+            "sel_kicks": {k: v[idx].to(device) for k, v in data["sel_kicks"].items()}}
+           if "sel_choice" in data else {}),
     }
 
 
@@ -875,6 +936,8 @@ def selector_report_line(trainer, data: dict, batch_size: int, max_rows: int = 4
             _, e = _student_forward(trainer, mb["obs"])
             for k, v in kick_label_errors(e, mb["anchor"]).items():
                 errs.setdefault(k, []).append(v.cpu())
+            if getattr(e, "kick_mode_logit", None) is not None and "sel_choice" in mb:
+                errs.setdefault("mode_wrong", []).append((e.kick_mode_logit.argmax(dim=-1) != mb["sel_choice"]).float().cpu())
             pk.append(mb["actions"]["kick"].reshape(-1).float().cpu())
     w = torch.cat(pk)
     out = [f"n={len(rows)} mean P(kick) {float(w.mean()):.3f}"]
@@ -1084,6 +1147,16 @@ def distill_pretrain(trainer, phase_id: int, cfg: Optional[dict] = None, checkpo
         log.info(f"Distill pretrain: selector teacher {sel_cfg['specialists']} (iteration {selector.iteration}), "
                  f"main {sel_cfg['main_checkpoint']}, weight {sel_cfg['weight']}, "
                  f"min_attackers {sel_cfg.get('min_attackers', 2)}, fit_kick_spin {trainer._distill_fit_kick_spin}")
+        sel_modes = int(getattr(trainer.execution_net, "kick_modes", 0) or 0)
+        if sel_modes:
+            from footballcoach.ai.specialists import SPECIALISTS
+            if sel_modes != len(SPECIALISTS):
+                raise ValueError(f"selector_teacher: ppo.kick_modes={sel_modes} must equal the number of specialists "
+                                 f"({len(SPECIALISTS)}: mode i = {list(SPECIALISTS)}[i])")
+            trainer._selector_mode_weights = {"mode_ce_weight": float(sel_cfg.get("mode_ce_weight", 1.0)),
+                                              "other_modes_weight": float(sel_cfg.get("other_modes_weight", 1.0))}
+            log.info(f"Distill pretrain: kick modes on ({sel_modes}, mode i = {list(SPECIALISTS)}[i]); "
+                     f"{trainer._selector_mode_weights}")
     # Role-BC-only loss options (role_bc_loss): fit the move direction only on
     # rows whose label moves, and/or its own direction weight (default: bc's).
     overrides = {}
@@ -1171,7 +1244,7 @@ def distill_pretrain(trainer, phase_id: int, cfg: Optional[dict] = None, checkpo
                     attach_pass_targets(trainer, d, b, pass_coeff, pass_on_ball_weight)
                 if selector is not None:
                     st = attach_selector_targets(d, selector, float(sel_cfg["weight"]), int(sel_cfg.get("min_attackers", 2)),
-                                                 int(sel_cfg.get("batch_size", 4096)))
+                                                 int(sel_cfg.get("batch_size", 4096)), per_mode=bool(sel_modes))
                     log.info(f"  [distill pretrain] selector teacher: {st['rows']} rows, mix "
                              + " ".join(f"{k} {100 * v:.0f}%" for k, v in st["mix"].items()))
                 d["actions"] = soft_actions(d["anchor"], len(d["returns"]))

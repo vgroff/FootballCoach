@@ -67,6 +67,16 @@ def flip_exec_heads_y(heads, mask):
     kick_spin: the legacy 3-vector is a pseudovector, flip_y maps (wx, wy, wz) -> (-wx, wy, -wz); the
     live two coefficients keep topspin and negate sidespin (schema.kick_spin_flip_y_cols, matching augment.py).
     """
+    modes = {}
+    if getattr(heads, "kick_mode_logit", None) is not None:
+        # Per-mode kick outputs (ppo.kick_modes): the same mirror on every mode (the mode logits are y-invariant).
+        def per_mode(t, cols):
+            b, m, k = t.shape
+            return _neg_cols(t.reshape(b, m * k), [i * k + c for i in range(m) for c in cols], mask).reshape(b, m, k)
+        modes = {
+            "kick_direction_modes": per_mode(heads.kick_direction_modes, [1]),
+            "kick_spin_modes": per_mode(heads.kick_spin_modes, kick_spin_flip_y_cols(heads.kick_spin_modes.shape[-1])),
+        }
     return dataclasses.replace(
         heads,
         move_direction=_neg_cols(heads.move_direction, [1], mask),
@@ -74,6 +84,7 @@ def flip_exec_heads_y(heads, mask):
         kick_direction=_neg_cols(heads.kick_direction, [1], mask),
         kick_direction_unnormalized=_neg_cols(heads.kick_direction_unnormalized, [1], mask),
         kick_spin=_neg_cols(heads.kick_spin, kick_spin_flip_y_cols(heads.kick_spin.shape[-1]), mask),
+        **modes,
     )
 
 

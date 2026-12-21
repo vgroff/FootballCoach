@@ -29,6 +29,16 @@ Config, ``distill_pretrain.selector_teacher`` (absent / null = off)::
 ``main_checkpoint`` must be the main network the specialists were trained
 against (its decision net is theirs). ``fit_kick_spin`` adds the spin head to
 the refit KL on every row (distill_pretrain leaves it out otherwise).
+
+Kick modes (the student built with ppo.kick_modes = number of specialists;
+agent_plans/kick_specialists_plan.md "Kick modes"): mode i is specialist i
+(SPECIALISTS order). On the selector's rows the KL's kick sub-heads are taken
+from the CHOSEN specialist's mode (teacher forcing, so the label trains its
+own mode), the mode head gets ``mode_ce_weight`` x cross-entropy to the
+selector's choice, and every other mode gets the same kick-only KL to its own
+specialist's kick, x ``other_modes_weight`` (so each mode is a whole
+specialist, not only where it is chosen: a misrouted near-tie still plays a
+good kick). Defaults 1.0 / 1.0.
 """
 from __future__ import annotations
 
@@ -40,7 +50,7 @@ import torch
 from footballcoach.ai.specialists import RUN_ARMS, SPECIALISTS
 
 _REQUIRED = {"specialists", "main_checkpoint", "weight"}
-_OPTIONAL = {"min_attackers", "fit_kick_spin", "batch_size"}
+_OPTIONAL = {"min_attackers", "fit_kick_spin", "batch_size", "mode_ce_weight", "other_modes_weight"}
 
 
 def validate(cfg: dict) -> dict:
@@ -134,16 +144,22 @@ class SelectorTeacher:
         masked = scores.masked_fill(run_cols.unsqueeze(0) & ~mate.cpu().unsqueeze(1), -math.inf)
         choice = masked.argmax(dim=1)
         ar = torch.arange(n)
-        return {"scores": scores, "choice": choice, **{k: v[ar, choice] for k, v in heads.items()}}
+        return {"scores": scores, "choice": choice, **{k: v[ar, choice] for k, v in heads.items()},
+                "per_spec": heads}
 
 
 def attach_selector_targets(data: dict, teacher: SelectorTeacher, weight: float, min_attackers: int = 2,
-                            batch_size: int = 4096) -> dict:
+                            batch_size: int = 4096, per_mode: bool = False) -> dict:
     """In place, after the teacher anchor (and any run / pass targets): on the
     selector's rows the anchor's kick direction / power / spin become the
     selected specialist's, kl_w = ``weight``, bc_kick = 1. The kick gate and
     every other head keep the network teacher. Returns {"rows": n,
-    "mix": {specialist: share}} for the log."""
+    "mix": {specialist: share}} for the log.
+
+    ``per_mode`` (a kick-modes student): also ``data["sel_choice"]`` ((N,)
+    long, the chosen specialist, -1 off the selector's rows) and
+    ``data["sel_kicks"]`` ({kick key: (N, n_specialists, dim)}, every
+    specialist's raw kick), see distill_pretrain.kick_mode_terms."""
     n_real = int((~data["is_cf"]).sum())
     obs = {k: v[:n_real] for k, v in data["obs"].items()}
     rows = label_rows(obs, min_attackers) & (data["bc_pass"][:n_real] == 0) & (data["bc_run"][:n_real] == 0)
@@ -157,6 +173,15 @@ def attach_selector_targets(data: dict, teacher: SelectorTeacher, weight: float,
             anchor[k][idx] = lab[k].to(anchor[k].dtype)
     data["kl_w"][idx] = float(weight)
     data["bc_kick"][idx] = 1.0
+    if per_mode:
+        n = len(data["kl_w"])
+        data["sel_choice"] = torch.full((n,), -1, dtype=torch.long)
+        data["sel_choice"][idx] = lab["choice"].long()
+        data["sel_kicks"] = {}
+        for k, v in lab["per_spec"].items():
+            if k in anchor:
+                data["sel_kicks"][k] = torch.zeros((n,) + tuple(v.shape[1:]), dtype=anchor[k].dtype)
+                data["sel_kicks"][k][idx] = v.to(anchor[k].dtype)
     counts = torch.bincount(lab["choice"], minlength=len(SPECIALISTS)).float()
     return {"rows": len(idx), "mix": {name: float(counts[i] / len(idx)) for i, name in enumerate(SPECIALISTS)}}
 

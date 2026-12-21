@@ -117,6 +117,36 @@ def migrate_kick_spin_head(state_dict: dict, module: torch.nn.Module, label: str
     return True
 
 
+def migrate_kick_modes(state_dict: dict, module: torch.nn.Module, label: str) -> bool:
+    """In place: a checkpoint saved WITHOUT kick modes loaded into a network
+    built with them (ppo.kick_modes > 0): every mode becomes a copy of the
+    checkpoint's single kick head and the mode head zero (argmax ties -> mode
+    0), so the network plays exactly the checkpoint's kick. Run after
+    migrate_kick_spin_head (the copies take the migrated spin layout). Returns
+    whether anything was migrated (the optimizer's Adam moments then no longer
+    cover every parameter). A checkpoint WITH modes loaded into a network
+    without them is left to the tolerant loader (mode keys skipped; the
+    single head is then not what that checkpoint played: warned)."""
+    own = module.state_dict()
+    if "kick_mode_logit.weight" not in own:
+        if "kick_mode_logit.weight" in state_dict:
+            log.warning(f"{label}: checkpoint has kick modes but ppo.kick_modes is off -- its single kick head is "
+                        "loaded, which is NOT the kick that checkpoint played")
+        return False
+    if "kick_mode_logit.weight" in state_dict:
+        return False
+    m = own["kick_mode_logit.weight"].shape[0]
+    for single, modes in (("kick_direction", "kick_direction_modes"), ("kick_power", "kick_power_modes"),
+                          ("kick_spin", "kick_spin_modes")):
+        for part in ("weight", "bias"):
+            src = state_dict[f"{single}.{part}"]
+            state_dict[f"{modes}.{part}"] = src.repeat(m, 1) if part == "weight" else src.repeat(m)
+    state_dict["kick_mode_logit.weight"] = torch.zeros_like(own["kick_mode_logit.weight"])
+    state_dict["kick_mode_logit.bias"] = torch.zeros_like(own["kick_mode_logit.bias"])
+    log.info(f"{label}: single kick head -> {m} kick modes (each a copy, mode head zero: same kick as before)")
+    return True
+
+
 def _migrate_direction_log_std_to_kappa(state_dict: dict) -> dict:
     """Backward-compat shim for the move_dir_log_std/kick_dir_log_std ->
     move_dir_log_kappa/kick_dir_log_kappa/kick_dir_z_log_std rename (see
@@ -332,6 +362,7 @@ class CheckpointIOMixin:
         # A spin-head migration also changes param shapes the optimizer's Adam
         # moments were saved for, so it shares the padded-inputs skip below.
         _padded_player = migrate_kick_spin_head(_execution_sd, self.execution_net, "execution_net") or _padded_player
+        _padded_player = migrate_kick_modes(_execution_sd, self.execution_net, "execution_net") or _padded_player
         _load_state_dict_tolerant(self.execution_net, _execution_sd, "execution_net")
         if self.value_net is not None:
             if "value_net" in ckpt:
@@ -343,6 +374,7 @@ class CheckpointIOMixin:
                 _value_sd = _migrate_direction_log_std_to_kappa(ckpt["value_net"])
                 _padded_player = pad_player_feature_columns(_value_sd, self.value_net, "value_net") or _padded_player
                 _padded_player = migrate_kick_spin_head(_value_sd, self.value_net, "value_net") or _padded_player
+                _padded_player = migrate_kick_modes(_value_sd, self.value_net, "value_net") or _padded_player
                 _value_padded = pad_value_side_columns(_value_sd, self.value_net, "value_net") or _padded_player
                 _padded_value_side = _padded_value_side or _value_padded
                 _load_state_dict_tolerant(self.value_net, _value_sd, "value_net")

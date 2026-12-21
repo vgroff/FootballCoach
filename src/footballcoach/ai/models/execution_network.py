@@ -70,6 +70,26 @@ def _decision_output_dim(latent_dim: int) -> int:
     )
 
 
+def route_kick_modes(heads: ExecutionHeadsRaw, mode: torch.Tensor, eps: float = 1e-6) -> ExecutionHeadsRaw:
+    """``heads`` with its kick direction / power / spin taken from mode
+    ``mode`` ((batch,) long) of the per-mode outputs (ppo.kick_modes). The
+    forward pass routes by argmax(kick_mode_logit); a loss can route by a
+    label instead (teacher forcing: the selector's choice trains its own mode)."""
+    import dataclasses
+    idx = mode.long().reshape(-1, 1, 1)
+
+    def pick(t):
+        return t.gather(1, idx.expand(-1, 1, t.shape[-1])).squeeze(1)
+    raw = pick(heads.kick_direction_modes)
+    return dataclasses.replace(
+        heads,
+        kick_direction=raw / (raw.norm(dim=-1, keepdim=True) + eps),
+        kick_direction_unnormalized=raw,
+        kick_power=pick(heads.kick_power_modes),
+        kick_spin=pick(heads.kick_spin_modes),
+    )
+
+
 def flatten_decision_heads(heads: DecisionHeadsRaw) -> torch.Tensor:
     """Flatten all decision head tensors into a single vector per batch row.
 
@@ -133,6 +153,7 @@ class ExecutionNetwork(nn.Module):
         kick_power_log_std_init: float = 0.0,
         kick_spin_log_std_init: float = 0.0,
         kick_spin_live: bool = False,
+        kick_modes: int = 0,
         value_extra_hidden: int = 16,
         value_hidden_dim: int = 0,
         value_dropout: float = 0.0,
@@ -203,6 +224,20 @@ class ExecutionNetwork(nn.Module):
             nn.init.zeros_(self.kick_spin.weight)
             nn.init.zeros_(self.kick_spin.bias)
         self.tackle_attempt_logit = nn.Linear(trunk_hidden, 1)  # Bernoulli
+
+        # Kick modes (ppo.kick_modes, 0 = off; agent_plans/kick_specialists_plan.md
+        # "Kick modes"): M copies of the kick direction / power / spin heads and
+        # an M-way mode head; the kick played is the argmax mode's. A smooth
+        # head cannot fit the selector's hard switch between specialists (a shot
+        # and a pass 30+ deg apart get averaged into neither); a mode head turns
+        # the switch into a classification and leaves each mode a smooth target.
+        # Every mode starts as a copy of the single kick head and the mode head
+        # at zero (argmax ties -> mode 0), so a new / migrated network plays
+        # exactly the single head's kick. The single heads stay (unused while
+        # modes are on) so a checkpoint can migrate in and out.
+        self.kick_modes = int(kick_modes)
+        if self.kick_modes > 0:
+            self._build_kick_modes(trunk_hidden)
 
         # --- Value-only opponent-AI-type side channel (mirrors DecisionNetwork's -
         # see ai/knowledge.md "Opponent-AI-type (value-only)"). Bypasses `h`/trunk
@@ -373,6 +408,24 @@ class ExecutionNetwork(nn.Module):
         eps = 1e-6
         raw_move = self.move_direction(h)
         raw_kick = self.kick_direction(h)
+        if self.kick_modes > 0:
+            m = self.kick_modes
+            heads = ExecutionHeadsRaw(
+                move_direction=raw_move / (raw_move.norm(dim=-1, keepdim=True) + eps),
+                move_direction_unnormalized=raw_move,
+                exec_move_logit=self.exec_move_logit(h),
+                sprint_logit=self.sprint_logit(h),
+                kick_logit=self.kick_logit(h),
+                kick_direction=raw_kick, kick_direction_unnormalized=raw_kick,   # replaced by the routing
+                kick_power=raw_kick[:, :1], kick_spin=raw_kick,
+                tackle_attempt_logit=self.tackle_attempt_logit(h),
+                value=self.value_head(value_input),
+                kick_mode_logit=self.kick_mode_logit(h),
+                kick_direction_modes=self.kick_direction_modes(h).view(batch_size, m, -1),
+                kick_power_modes=self.kick_power_modes(h).view(batch_size, m, -1),
+                kick_spin_modes=self.kick_spin_modes(h).view(batch_size, m, -1),
+            )
+            return route_kick_modes(heads, heads.kick_mode_logit.argmax(dim=-1), eps)
 
         return ExecutionHeadsRaw(
             move_direction=raw_move / (raw_move.norm(dim=-1, keepdim=True) + eps),
@@ -387,6 +440,49 @@ class ExecutionNetwork(nn.Module):
             tackle_attempt_logit=self.tackle_attempt_logit(h),
             value=self.value_head(value_input),
         )
+
+    def _build_kick_modes(self, trunk_hidden: int) -> None:
+        m = self.kick_modes
+        self.kick_mode_logit = nn.Linear(trunk_hidden, m)
+        self.kick_direction_modes = nn.Linear(trunk_hidden, 3 * m)
+        self.kick_power_modes = nn.Linear(trunk_hidden, m)
+        self.kick_spin_modes = nn.Linear(trunk_hidden, self.kick_spin.out_features * m)
+        nn.init.zeros_(self.kick_mode_logit.weight)
+        nn.init.zeros_(self.kick_mode_logit.bias)
+        self.copy_single_kick_into_modes()
+
+    @torch.no_grad()
+    def copy_single_kick_into_modes(self) -> None:
+        """Every mode := the single kick head (direction, power, spin)."""
+        m = self.kick_modes
+        for single, modes in ((self.kick_direction, self.kick_direction_modes),
+                              (self.kick_power, self.kick_power_modes),
+                              (self.kick_spin, self.kick_spin_modes)):
+            modes.weight.copy_(single.weight.repeat(m, 1))
+            modes.bias.copy_(single.bias.repeat(m))
+
+    @torch.no_grad()
+    def kick_modes_are_copies(self) -> bool:
+        """True when every mode still equals the single kick head (never trained)."""
+        m = self.kick_modes
+        return all(torch.equal(modes.weight, single.weight.repeat(m, 1)) and torch.equal(modes.bias, single.bias.repeat(m))
+                   for single, modes in ((self.kick_direction, self.kick_direction_modes),
+                                         (self.kick_power, self.kick_power_modes),
+                                         (self.kick_spin, self.kick_spin_modes)))
+
+    def drop_kick_modes(self) -> None:
+        """Back to the single kick head (the specialists: each is a copy of
+        the main network's single head and saves its state without modes).
+        Refuses when the modes were trained: the single head would then not be
+        the kick this network plays."""
+        if self.kick_modes <= 0:
+            return
+        if not self.kick_modes_are_copies():
+            raise RuntimeError("drop_kick_modes: the kick modes were trained; the single kick head is not this "
+                               "network's kick (build specialists from a network without trained kick modes)")
+        for name in ("kick_mode_logit", "kick_direction_modes", "kick_power_modes", "kick_spin_modes"):
+            delattr(self, name)
+        self.kick_modes = 0
 
     @classmethod
     def from_config(
@@ -464,6 +560,7 @@ class ExecutionNetwork(nn.Module):
                 else ppo_cfg.get("kick_spin_log_std_init", 0.0)
             ),
             kick_spin_live=bool(ppo_cfg.get("kick_spin_live", False)),
+            kick_modes=int(ppo_cfg.get("kick_modes", 0) or 0),
             value_extra_hidden=cfg.get("value_extra_hidden", 16),
             value_hidden_dim=value_hidden,
             value_dropout=cfg.get("value_dropout", 0.0),

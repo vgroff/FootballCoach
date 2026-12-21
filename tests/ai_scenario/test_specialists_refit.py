@@ -200,3 +200,97 @@ def test_refit_gate_bound_can_follow_the_ppo_edge_band():
         gate_target_bound(tr, "edge")
     from footballcoach.ai.config import load_ai_config
     assert load_ai_config()["distill_pretrain"]["gate_target_bound_p"] == "edge_p"
+
+
+# --- Kick modes (ppo.kick_modes; refit.py "Kick modes") ---------------------------------------------
+
+class _FakeModeTeacher(_FakeTeacher):
+    """As _FakeTeacher, plus every specialist's kick: specialist j's = 10 * (j + 1) + row."""
+    def label(self, obs, batch_size=4096):
+        out = super().label(obs, batch_size)
+        n = len(obs["self_feat"])
+        base = torch.arange(n, dtype=torch.float32).reshape(n, 1, 1) + 10.0 * (torch.arange(3).reshape(1, 3, 1) + 1)
+        out["per_spec"] = {"kick_direction": base.repeat(1, 1, 3), "kick_power": base.clone(),
+                           "kick_spin": base.repeat(1, 1, 2)}
+        return out
+
+
+def test_per_mode_targets_are_every_specialists_kick_on_the_selected_rows():
+    obs = _synthetic_obs()
+    n = len(CASES)
+    data = build_copies(obs, torch.zeros(n), (1, 2), counterfactual=True, counterfactual_weight=1.0)
+    m = len(data["returns"])
+    data["anchor"] = {"kick_direction": torch.zeros(m, 3), "kick_power": torch.zeros(m, 1), "kick_spin": torch.zeros(m, 2)}
+    attach_selector_targets(data, _FakeModeTeacher(), weight=4.0, min_attackers=2, per_mode=True)
+    want = torch.tensor([c[3][0] for c in CASES] + [False] * (m - n))
+    assert torch.equal(data["sel_choice"] >= 0, want)
+    assert data["sel_choice"][want].tolist() == [0]                 # the fake's choice: row index % 3 (one row)
+    assert data["sel_kicks"]["kick_power"].shape == (m, 3, 1)
+    assert data["sel_kicks"]["kick_power"][want][0, :, 0].tolist() == [10.0, 20.0, 30.0]
+    assert torch.all(data["sel_kicks"]["kick_direction"][~want] == 0.0)
+    plain = build_copies(obs, torch.zeros(n), (1, 2), counterfactual=False, counterfactual_weight=1.0)
+    plain["anchor"] = {"kick_direction": torch.zeros(n, 3), "kick_power": torch.zeros(n, 1)}
+    attach_selector_targets(plain, _FakeModeTeacher(), weight=4.0)
+    assert "sel_choice" not in plain and "sel_kicks" not in plain
+
+
+def test_refit_loss_with_kick_modes_learns_the_switch_end_to_end(monkeypatch):
+    """The real minibatch_loss on a real kick-modes trainer: states labelled by a
+    hard rule (sign of a feature picks the specialist) whose specialists' kicks
+    point in very different directions. 1500 Adam steps (the large direction KL is fitted first, the switch after ~500-1000) must route
+    (argmax) almost every row to its label and bring the played kick close to
+    the chosen specialist's -- the thing a single smooth head could not do."""
+    from footballcoach.ai.models.execution_network import route_kick_modes
+    from footballcoach.ai.obs.schema import BALL_FEATURE_DIM, GLOBAL_FEATURE_DIM, PLAYER_FEATURE_DIM
+    from footballcoach.ai.ppo.distill_pretrain import _student_forward, minibatch_loss, soft_actions
+    from footballcoach.ai.ppo.ppo_trainer import PPOTrainer
+    monkeypatch.setitem(load_ai_config()["ppo"], "kick_modes", 3)
+    torch.manual_seed(0)
+    tr = PPOTrainer.from_config(device=torch.device("cpu"))
+    assert tr.execution_net.kick_modes == 3
+    tr._selector_mode_weights = {"mode_ce_weight": 1.0, "other_modes_weight": 1.0}
+    n = 256
+    g = torch.Generator().manual_seed(1)
+    obs = {"self_feat": torch.randn(n, PLAYER_FEATURE_DIM, generator=g),
+           "other_feat": torch.randn(n, MAX_OTHER_PLAYERS, PLAYER_FEATURE_DIM, generator=g),
+           "exists_mask": torch.ones(n, MAX_OTHER_PLAYERS), "ball_feat": torch.randn(n, BALL_FEATURE_DIM, generator=g),
+           "global_feat": torch.randn(n, GLOBAL_FEATURE_DIM, generator=g)}
+    feat = obs["global_feat"][:, -1]          # not a geometric feature (the canonical frame would mirror those)
+    choice = torch.where(feat < -0.4, 0, torch.where(feat > 0.4, 1, 2))
+    anchor = {k: v.detach() for k, v in tr._ppg_snapshot_anchor(obs, n).items()}
+    dirs = torch.tensor([[1.0, 0.0, 0.1], [-0.2, 1.0, 0.1], [-0.5, -1.0, 0.2]])         # 3 very different kicks
+    sel = {"kick_direction": dirs.unsqueeze(0).repeat(n, 1, 1),
+           "kick_power": torch.tensor([[-1.0], [0.5], [1.5]]).unsqueeze(0).repeat(n, 1, 1)}
+    if "kick_spin" in anchor:
+        sel["kick_spin"] = torch.zeros(n, 3, anchor["kick_spin"].shape[-1])
+    for k in sel:
+        anchor[k] = sel[k][torch.arange(n), choice]
+    anchor["kick_logit"] = torch.full_like(anchor["kick_logit"], 3.0)                # the teacher kicks: kick heads count
+    mb = {"obs": obs, "anchor": anchor, "actions": soft_actions(anchor, n), "returns": torch.zeros(n),
+          "value_w": torch.zeros(n), "kl_w": torch.full((n,), 4.0), "bc_w": torch.zeros(n),
+          "bc_labels": torch.zeros(n, 1), "bc_pass": torch.zeros(n), "bc_run": torch.zeros(n),
+          "bc_kick": torch.ones(n), "sel_choice": choice, "sel_kicks": sel}
+    params = [p for p in list(tr.decision_net.parameters()) + list(tr.execution_net.parameters()) if p.requires_grad]
+    opt = torch.optim.Adam(params, lr=3e-3)
+
+    def played():
+        with torch.no_grad():
+            _, e = _student_forward(tr, obs)
+        cos = torch.nn.functional.cosine_similarity(e.kick_direction_unnormalized, sel["kick_direction"][torch.arange(n), choice])
+        return float((e.kick_mode_logit.argmax(-1) == choice).float().mean()), float(torch.rad2deg(torch.acos(cos.clamp(-1, 1))).median()), e
+
+    acc0, ang0, _ = played()
+    for _ in range(1500):
+        loss = minibatch_loss(tr, mb, 1.0, 1.0, 0.0)[0]
+        opt.zero_grad()
+        loss.backward()
+        opt.step()
+    acc, ang, e = played()
+    assert acc0 < 0.6 and ang0 > 30.0
+    assert acc > 0.9, acc
+    assert ang < 5.0, ang
+    # every mode is its own specialist on ALL rows (the other-modes KL), not only where chosen
+    for m in range(3):
+        em = route_kick_modes(e, torch.full((n,), m))
+        cos = torch.nn.functional.cosine_similarity(em.kick_direction_unnormalized, dirs[m].expand(n, 3))
+        assert float(torch.rad2deg(torch.acos(cos.clamp(-1, 1))).median()) < 5.0, m

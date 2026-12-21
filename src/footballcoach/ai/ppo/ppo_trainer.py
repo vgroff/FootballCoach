@@ -906,7 +906,7 @@ class PPOTrainer(PPOUpdateMixin, PPGMixin, PretrainingMixin, ActionSamplingMixin
                 if name.startswith("move_direction.") or name == "move_dir_log_kappa":
                     move_dir_params.append(p)
                     move_dir_param_ids.add(id(p))
-                elif name.startswith("kick_direction.") or name in ("kick_dir_log_kappa", "kick_dir_z_log_std"):
+                elif name.startswith(("kick_direction.", "kick_direction_modes.")) or name in ("kick_dir_log_kappa", "kick_dir_z_log_std"):
                     kick_dir_params.append(p)
                     kick_dir_param_ids.add(id(p))
             direction_param_ids = move_dir_param_ids | kick_dir_param_ids
