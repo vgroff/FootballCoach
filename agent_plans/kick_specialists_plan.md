@@ -450,3 +450,20 @@ Direction-only offline probes on 134,677 recorded states (exec net only, unancho
 - passer-only target: 12.4 -> 0.77 deg held-out median within a few epochs (train 0.75). The net can copy one specialist easily.
 - selector target: 5.38 -> 4.41 deg (train 4.34), shooter-chosen rows still ~6.4 deg. Train == held-out, so no overfitting.
 - Conclusion: not capacity and not generalisation. The hard argmax switch between specialists (a discontinuous target) is what the student can't fit; near switch boundaries it averages two very different kicks.
+
+### 2026-12-21: Kick modes (refit run113)
+
+User (going to bed): "do what you want till next notice on this task... including all the way to starting PPO".
+
+Choice probe (scratchpad selector_choice_probe.py): the student's exec trunk plus a fresh 3-way head, fine-tuned with CE on the selector's choice, 134,677 recorded states, 10 epochs.
+- Held-out accuracy 83.1% (train 84.6%). By margin quintile: 58.9 / 77.0 / 88.5 / 94.0 / 97.1%.
+- Mean regret of mistakes 0.027 outcome units vs a mean margin of 0.34. The mistakes are near-ties and cheap.
+
+Decision: give the main network kick modes (ppo.kick_modes = 3; knowledge.md "Kick modes").
+- Mode head plus one kick head per specialist; the argmax mode is played.
+- The switch is now a classification, and each mode is the easy single-specialist fit (0.8 deg in the probe).
+
+Refit run113 = run112's command with modes on, plus selector min_attackers 1, so one-attacker carrier rows take the shooter's kick.
+- Refit: teacher forcing on the selector's rows, mode CE, and the other modes' kick-only KL to their own specialists.
+
+Known risk for PPO (untested): the mode head gets no PPO gradient (argmax), so routing can drift as the trunk moves. Monitor mode agreement with the selector on recorded states at PPO checkpoints.
