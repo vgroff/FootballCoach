@@ -334,7 +334,7 @@ class SpecialistPolicy:
             raise RuntimeError(f"specialist extras state mismatch: {bad}")
 
 
-def build_specialists(checkpoint: str, cfg: dict, names, *, device: str = "cpu"):
+def build_specialists(checkpoint: str, cfg: dict, names, *, device: str = "cpu", keep_kick_modes: bool = False):
     """(main trainer, {name: SpecialistPolicy}) from a main checkpoint on
     ``device``. The trainer IS the frozen main network (its own
     execution_net untouched); each specialist gets a deep copy of that
@@ -344,12 +344,16 @@ def build_specialists(checkpoint: str, cfg: dict, names, *, device: str = "cpu")
 
     trainer = PPOTrainer.from_config(device=torch.device(device), inference_only=True)
     trainer.load_checkpoint(Path(checkpoint), reset_optimizer=True)
-    return trainer, specialists_from_trainer(trainer, cfg, names)
+    return trainer, specialists_from_trainer(trainer, cfg, names, keep_kick_modes=keep_kick_modes)
 
 
-def specialists_from_trainer(trainer, cfg: dict, names) -> dict:
+def specialists_from_trainer(trainer, cfg: dict, names, keep_kick_modes: bool = False) -> dict:
     """{name: SpecialistPolicy} on ``trainer`` (left as the frozen main
-    network); each specialist gets a deep copy of its execution network."""
+    network); each specialist gets a deep copy of its execution network.
+    ``keep_kick_modes``: leave the copies' kick modes (ppo.kick_modes) in place,
+    for an arm that plays a mode network's OWN kick and is never trained or
+    saved as a specialist (eval_selector's student_kick). Default: drop them
+    (specialists are single-head networks)."""
     import copy
     from footballcoach.ai.specialists import RUN_ARMS
 
@@ -360,6 +364,6 @@ def specialists_from_trainer(trainer, cfg: dict, names) -> dict:
         # Specialists are single-kick-head networks (their saved states have no
         # kick modes); a main network migrated to ppo.kick_modes still plays its
         # single head's kick, which is what each copy keeps. Refuses trained modes.
-        if getattr(c, "kick_modes", 0):
+        if getattr(c, "kick_modes", 0) and not keep_kick_modes:
             c.drop_kick_modes()
     return {name: SpecialistPolicy(trainer, copies[name], cfg, has_run=name in RUN_ARMS) for name in names}

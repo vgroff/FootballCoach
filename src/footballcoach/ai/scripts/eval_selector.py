@@ -59,7 +59,9 @@ def main(argv=None) -> None:
     c.policies["main_mean"] = build_specialists(args.checkpoint, cfg, ["main_mean"])[1]["main_mean"]
     arms_eval = ARMS_EVAL + ("main_mean",)
     if args.student:
-        c.policies["student_kick"] = build_specialists(args.student, cfg, ["student_kick"])[1]["student_kick"]
+        # keep_kick_modes: a kick-modes student plays its routed mode's kick, not its stale single head.
+        c.policies["student_kick"] = build_specialists(args.student, cfg, ["student_kick"],
+                                                       keep_kick_modes=True)[1]["student_kick"]
         arms_eval += ("student_kick",)
     print(f"specialists {args.specialists} (iteration {ck['iteration']}), {args.seeds} seeds", flush=True)
 
