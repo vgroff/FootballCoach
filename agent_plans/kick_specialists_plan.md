@@ -582,3 +582,13 @@ Loosening sweep on run118/checkpoint36 (scratchpad/loosen_sweep.py, generalising
 - Eval sampling is seeded (two base runs identical), so the arms are paired on common random numbers.
 
 PPO run119 launched 23:04 from checkpoints/loosened/run118_ckpt36_B.pt (run118/checkpoint36 + B, made by scratchpad/make_loosened_ckpt.py, round-trip checked). launch119.ps1, pid 28568. Pinned config verified.
+
+### 2026-12-22 02:04: PPO run120 (n_epochs 6 -> 8)
+
+Run119 was calm over 30 checkpoints (~15M steps):
+- KL 0.0095-0.012 per update, ratio clip 3.3-3.9%, 0% grad clipping, one ratio spike per update (same as run118).
+- kick_dir per-head KL ~0.040. P(kick|opp) 9.6 -> 10.5%.
+- Loosened spreads resharpening very slowly: move log kappa 4.580 -> 4.614, power log sd -1.427 -> -1.459.
+- Evals back in run118's range: attackers_vs_rules_2v2 63-69%, attacker_vs_rules 70-73%, all_neural_2v2 52-55%.
+
+User go: n_epochs 8. PPO run120 launched 02:04 from run119/checkpoint30.pt (launch120.ps1, pid 20360). Pinned config verified; nothing else changed.
