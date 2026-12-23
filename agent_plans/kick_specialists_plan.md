@@ -592,3 +592,21 @@ Run119 was calm over 30 checkpoints (~15M steps):
 - Evals back in run118's range: attackers_vs_rules_2v2 63-69%, attacker_vs_rules 70-73%, all_neural_2v2 52-55%.
 
 User go: n_epochs 8. PPO run120 launched 02:04 from run119/checkpoint30.pt (launch120.ps1, pid 20360). Pinned config verified; nothing else changed.
+
+### 2026-12-23 18:40: run120 stopped (false regression alarm), cross-play shows defence progress
+
+Run120 ran 02:04 12-22 -> 18:35 12-23: 401 checkpoints, ~200M steps (n_epochs 8, LR 5e-5). Healthy throughout:
+- KL 0.011-0.015 per update, clip 4-5%, no main-group grad clipping.
+- Kick aim re-sharpened past its pre-loosening level (log kappa 5.96 vs 5.87).
+- P(kick|opp) 10.5 -> 13%.
+
+Stopped after I flagged a regression: attacker_vs_ai_keeper 62 -> 45%, saves 18 -> 37%. Wrong. 10M-step bins of the in-training evals:
+- vs rules: flat (1 attacker 71-75%, 2v2 65-69%).
+- Cross-play vs the fixed ref phase2_run107/cycle3:
+  - new attackers vs ref defence: 54.9 -> 56.3 (2v2) and 46.8 -> 51.5 (2v2 + 2 defenders);
+  - ref attackers vs new defence: 59.5 -> 41.7 and 41.6 -> 32.4.
+- So our defence/keeper improved a lot and our attackers slightly. attacker_vs_ai_keeper is confounded (our attacker vs our keeper).
+
+Lesson: judge progress by the cross-play-vs-ref evals and long-window vs-rules bins.
+
+Resume candidate: run121 from run120/checkpoint401, same settings (awaiting user go).
