@@ -627,3 +627,21 @@ Pass probe (scratchpad/pass_count.py, same seeds; 460 episodes per cell). Share 
 - Open: vs-rules 2v2 goal rate with deterministic actions fell 84.8% -> 73.0% (same seeds, ~4 SE). Sampled is ~flat (training-eval means 68.8 run117 -> 67.3 run120). Most of the drop is in no-pass episodes (84.9 -> 66.9). Untested idea: passes now tried where direct play used to score.
 
 TODO before 3v3 (user, 2026-12-25): review direction gradient clipping. direction_max_grad_norm 4.0 clips 100% of steps in runs 118-121 (pre-clip norm mean ~13, max ~35), so the direction heads' gradient is always rescaled. Probably relax it (e.g. toward the pre-clip median); check move_dir/kick_dir KL and ratio outliers after.
+
+### 2026-12-25 18:30: defence drifting vs rules -> PPO run122 with more rules attackers
+
+Eval trends, 20M-step bins over runs 118-121 (~4,560M -> ~4,870M steps):
+- Attack: still slowly improving. A vs rules 72 -> 74%; A+B vs rules 2v2 flat 65-69%; phase-1 vs rules 53 -> 55%. Cross-play, our attackers vs the ref defence: 56 -> 58% (2v2), 48 -> 54% (own keeper).
+- Defence: much better vs neural attackers (ref attackers vs our defence 59 -> 40%, levelled off since ~4,760M), but WORSE vs rules attackers:
+  - defender_vs_rules_2v2 conceded 10.4 -> 13.8%;
+  - defender_vs_rules 7.7 -> 9.6%;
+  - goalkeeper_vs_rules 14.7 -> 17.4% (peak 19.2);
+  - keeper_vs_rules_2v2 15.1 -> 18.2%.
+- Likely cause (inferred from config, not tested): neural defenders met rules attackers in only ~1-2% of phase-2 episodes (2v2 attackers always neural; 1v2 attacker rules 1:9).
+- My earlier "vs rules flat" read used the attacker evals only. Corrected here.
+
+3v3 gate (phase3_3v3_plan.md): passing yes, A+B vs rules 2v2 >= 62% yes, no vs-rules regression NO (defender/keeper).
+
+User's go: config `controllers.attacker` 1:9 -> 1:3, `controllers_2v2.attacker` 0:1 -> 1:4 (rolled per player: >=1 rules attacker in ~36% of 2v2 trials). Direction clip unchanged (one change at a time; still TODO before 3v3). Phase-3 implementation can proceed in parallel.
+
+PPO run122 launched 18:29 from run121/checkpoint181.pt (launch122.ps1, pid 9760). Pinned config verified. Target: defensive vs-rules evals back toward ~8 / 10 / 15 / 15% over 20-40M steps, with cross-play holding.
