@@ -610,3 +610,20 @@ Stopped after I flagged a regression: attacker_vs_ai_keeper 62 -> 45%, saves 18 
 Lesson: judge progress by the cross-play-vs-ref evals and long-window vs-rules bins.
 
 Resume candidate: run121 from run120/checkpoint401, same settings (awaiting user go).
+
+### 2026-12-25 01:35: PPO run121 launched; pass probe on run120 ckpt401
+
+Run121 launched 01:01 from run120/checkpoint401.pt (launch121.ps1, pid 22580), same settings. Pinned config verified (LR 5e-5 policy/value, direction 3e-5, n_epochs 8, role evals every 2 rollouts).
+
+Pass probe (scratchpad/pass_count.py, same seeds; 460 episodes per cell). Share of episodes with >= 1 completed A<->B pass:
+
+| network | vs rules, det | all-neural, det | vs rules, sampled | all-neural, sampled |
+|---|---|---|---|---|
+| run117/ckpt9 | 5.2% | 5.2% | 17.2% | 18.7% |
+| run120/ckpt401 | 24.6% | 35.7% | 26.1% | 35.0% |
+
+- Goals whose last holder was B: 5-21% -> 31-41%.
+- Vs rules, goal% with a pass 87-92 vs 57-67 without (selection caveat).
+- Open: vs-rules 2v2 goal rate with deterministic actions fell 84.8% -> 73.0% (same seeds, ~4 SE). Sampled is ~flat (training-eval means 68.8 run117 -> 67.3 run120). Most of the drop is in no-pass episodes (84.9 -> 66.9). Untested idea: passes now tried where direct play used to score.
+
+TODO before 3v3 (user, 2026-12-25): review direction gradient clipping. direction_max_grad_norm 4.0 clips 100% of steps in runs 118-121 (pre-clip norm mean ~13, max ~35), so the direction heads' gradient is always rescaled. Probably relax it (e.g. toward the pre-clip median); check move_dir/kick_dir KL and ratio outliers after.
