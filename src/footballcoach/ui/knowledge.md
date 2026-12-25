@@ -63,6 +63,16 @@ swappable/removable without touching the engine, per the project's
   machine (`MENU` / `SCENARIO_PARAMS` / `MATCH`), and wires input events to
   `MatchInputController` + `Match.step()` + `Renderer` + `GameLog`.
 
+## Offscreen GIFs (`scripts/checkpoint_compare_gifs.py`)
+
+Side-by-side GIFs of two checkpoints on the SAME seeded episodes (deterministic actions), drawn by
+`Renderer` offscreen (`SDL_VIDEODRIVER=dummy`, `pygame.display.set_mode((1, 1))`, then plain
+`pygame.Surface`s). It wraps the live `Match.step` to draw every 2nd tick (real-time playback), cropped to
+the attacking half. It screens N seeds cheaply first, then re-runs only the selected ones
+(`--select pass_improved|improved|regressed|differ|any`) and warns if a re-run differs from the screen.
+No kick/tackle swing animation: those need App's `on_kick` wiring, which the env may own. Output goes to
+`results/gifs` (gitignored).
+
 ## Windows DPI awareness (`app.py::_make_process_dpi_aware`)
 
 Called once, before `pygame.init()`, in `App.__init__`. On Windows, a
