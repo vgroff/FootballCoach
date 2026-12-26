@@ -62,7 +62,13 @@ def test_one_single_process_phase3_cycle(tmp_path, monkeypatch, caplog):
 
 def test_one_mixed_phase2_phase3_cycle_through_the_batched_workers(tmp_path, monkeypatch, caplog):
     """Two worker processes: do not run next to a live training run."""
-    _config(tmp_path, monkeypatch, n_processes=2)
+    # Short episode caps so every env hits its timeout inside the tiny rollout: with the
+    # real 15 s / 60 s caps a random-init policy often ends no phase-3 episode at all,
+    # and the per-phase episode row below only appears for completed episodes.
+    cfg = _config(tmp_path, monkeypatch, n_processes=2)
+    for phase in ("phase2", "phase3"):
+        monkeypatch.setitem(cfg["curriculum"][phase], "max_episode_s", 3.0)
+    (tmp_path / "ai_config.json").write_text(json.dumps(cfg))
     from footballcoach.ai.curriculum.mix import validate_training_mix
     mix = {2: 1.0, 3: 1.0}
     validate_training_mix(mix)
