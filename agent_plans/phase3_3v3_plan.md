@@ -293,3 +293,13 @@ Open before / at the first phase-3 PPO:
 - keeper_att has never been trained as neural. Watch his distribution and his saves on counters.
 - Eval cost grows with episode length (now ~4-7 s with phase-2 policies; up to 60 s).
 - Open questions above (GAE lambda over longer play-outs) still stand.
+
+## 2026-12-26: run123, first phase-3 PPO run
+
+- run122 stopped at checkpoint271 (defence vs rules recovered, attack plateaued).
+- `phase3-playout` merged to master (ebcdaf0). Mixed phase-2/phase-3 smoke test now uses 3 s episode caps so both phases end episodes inside its 600-step rollout (at the real caps a random-init policy often ended no phase-3 episode).
+- Cross-play ref: `checkpoints/phase3_ref/run122_ckpt271_task3.pt` = run122 ckpt271 with the phase-2 task-id column copied into phase 3's (same weights run123 starts from). Specs: all_neural_2v2, all_neural_own_keeper_2v2, all_neural_3v3. Phase-2 cross numbers restart from this baseline.
+- Launch: `--phase 3 --phase-mix 1:0.1,2:0.3,3:0.6 --copy-task-id 2:3 --checkpoint checkpoints/phase2_run122/checkpoint271.pt --checkpoint-dir checkpoints/phase3_run123` (env slots 39/115/230 of 384). PPO settings unchanged from run122.
+- Watch: KL/clip, phase-3 outcome mix and episode length, eval cost (60 s cap), cross-play and vs-rules bins for every role, keeper_att behaviour.
+- Known quirk (untested whether it matters): `_eval_cross_checkpoint` increments its cadence counter once per role phase, so with phases 2 and 3 the two phases' cross evals land on staggered rounds (each still every 5 rounds).
+- Still TODO: relax direction_max_grad_norm (100% clip rate).
