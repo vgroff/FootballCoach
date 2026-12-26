@@ -105,3 +105,37 @@ def init_new_phase_inputs(trainer, *, task_phases=(), zero_player_features=()) -
     if task_cols:
         trainer.task_id_inputs_ready = True
     return report
+
+
+def copy_task_id_column(trainer, *, src_phase: int, dst_phase: int) -> list[dict]:
+    """Copy, in place, phase ``src_phase``'s task-id input column into phase
+    ``dst_phase``'s, on every network, so the new phase starts out playing
+    exactly as the old one does (phase 3 from phase 2,
+    agent_plans/phase3_3v3_plan.md: "initialise task 3 from task 2's column").
+
+    Unlike zeroing (init_new_phase_inputs, for checkpoints whose rows never
+    carried a task id), this is for a checkpoint already trained WITH task
+    ids: "task_id_<dst> = 1" then adds exactly what "task_id_<src> = 1" adds.
+    The columns are independent parameters afterwards. Returns one report row
+    per column, as init_new_phase_inputs."""
+    for pid in (src_phase, dst_phase):
+        if not 1 <= pid <= MAX_TASK_IDS:
+            raise ValueError(f"phase {pid} has no task-id slot (1..{MAX_TASK_IDS})")
+    if src_phase == dst_phase:
+        raise ValueError("source and destination phase are the same")
+    g_names = [f.name for f in dataclasses.fields(GlobalFeatures)]
+    cs, cd = g_names.index(f"task_id_{src_phase - 1}"), g_names.index(f"task_id_{dst_phase - 1}")
+    report: list[dict] = []
+    with torch.no_grad():
+        for net_name, net in _networks(trainer).items():
+            for layer, w in _layers(net, GLOBAL_INPUT_LAYERS):
+                if w.shape[1] != GLOBAL_FEATURE_DIM:
+                    raise ValueError(f"{net_name}.{layer}: {w.shape[1]} inputs, expected {GLOBAL_FEATURE_DIM}")
+                before = float(w[:, cd].norm())
+                w[:, cd] = w[:, cs]
+                report.append(dict(network=net_name, layer=layer, column=g_names[cd],
+                                   action=f"copy from {g_names[cs]}", norm_before=before,
+                                   norm_after=float(w[:, cd].norm())))
+    if not report:
+        raise ValueError("no input layers found (network layout changed? update GLOBAL_INPUT_LAYERS)")
+    return report

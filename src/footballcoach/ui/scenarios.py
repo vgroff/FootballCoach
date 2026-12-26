@@ -18,6 +18,8 @@ rare cross-player coordination (e.g. pass receiver pickup radius check).
 """
 from __future__ import annotations
 
+import functools
+
 import math
 import random
 from dataclasses import dataclass, field, replace
@@ -249,6 +251,10 @@ class ScenarioDefinition:
     """End a trial with "received" when a teammate of the initial carrier
     takes the ball (passing drills). Default: a teammate's reception does not
     end the trial (the move goes on; see detect_trial_outcome)."""
+    playout: bool = False
+    """Play-out trial (phase 3): outfield turnovers play on; a trial ends on a
+    goal, either keeper holding the ball, the ball out or offside (forwarded
+    to detect_trial_outcome)."""
     phase1_trainee_player_id: str | None = None
     """player_id of the trainee, for phase-1 1v1 scenarios only. When set,
     forwarded to detect_trial_outcome() (ai/env/outcome.py) so box-possession
@@ -3211,6 +3217,20 @@ SCENARIOS: list[ScenarioDefinition] = [
         ],
     ),
     ScenarioDefinition(
+        key="3v3_playout",
+        label="3v3 play-out: A+B+keeper vs 2 defenders+keeper",
+        description=("Phase 3 (agent_plans/phase3_3v3_plan.md): the 1v2 builder with both attackers, both "
+                     "defenders and both keepers (curriculum.phase3.scenario_kwargs). Turnovers play on; "
+                     "ends on a goal, a keeper holding the ball, the ball out or offside."),
+        # Every optional player on by default (the UI); training passes curriculum.phase3.scenario_kwargs,
+        # which override these.
+        build=functools.partial(build_1v2_scenario, second_attacker_prob=1.0, second_defender_prob=1.0,
+                                attacking_keeper_prob=1.0, no_keeper_prob=0.0),
+        on_tick=None,
+        box_possession_terminal=False,
+        playout=True,
+    ),
+    ScenarioDefinition(
         key="repulsion_obstacle",
         label="Repulsion: ball carrier past stationary obstacle",
         description="Ball carrier runs x=-20 to x=+20 with a stationary player on the path. obstacle_on_path=1 is dead-centre, 0 is 5 m aside.",
@@ -3586,6 +3606,7 @@ class ScenarioLoop:
             timeout_ticks=self.timeout_ticks,
             phase1_trainee_player_id=self.definition.phase1_trainee_player_id,
             teammate_reception_ends_trial=self.definition.teammate_reception_ends_trial,
+            playout=self.definition.playout,
         )
         if outcome is None:
             return None, 0.0

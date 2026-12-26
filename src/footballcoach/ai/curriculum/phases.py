@@ -57,6 +57,10 @@ class CurriculumPhase:
             their role (e.g. phase 2's second attacker ``attacker_2`` under
             ``second_attacker_prob``: optional, while the role "attacker" --
             the first attacker, on the ball -- is not).
+        attack_roles: the roles of the team on the ball at the start (the
+            attacking side); every other role is the defence. Used by
+            zero-sum team rewards (curriculum/envs.py team_reward_table) and
+            the cross-checkpoint evals' attack/defence split.
     """
     name: str
     phase_id: int
@@ -71,6 +75,7 @@ class CurriculumPhase:
     eval_specs: list[dict] = field(default_factory=list)
     optional_roles: frozenset = frozenset()
     optional_players: frozenset = frozenset()
+    attack_roles: frozenset = frozenset({"attacker"})
 
     @property
     def is_role_based(self) -> bool:
@@ -230,13 +235,43 @@ PHASE_2_1V2.eval_specs += [
                          "second_defender_prob": 1.0}},
 ]
 
-# Future phases (stubs for reference, not yet implemented):
-PHASE_3_PASSING = CurriculumPhase(
-    name="phase3_passing",
+# Phase 3 (agent_plans/phase3_3v3_plan.md step 3): the 3v3 play-out. The
+# phase-2 builder with every optional player present (curriculum.phase3.
+# scenario_kwargs): A + B + their own keeper (keeper_att, now a trained role)
+# against two defenders and the keeper. Outfield turnovers play on; the trial
+# ends on a goal, either keeper holding the ball, the ball out, offside or the
+# clock. Rewards are zero-sum by team (reward.phase3.team_terminal, written
+# from the attacking team's view; the defence gets the negatives). The roles
+# keep their phase-2 names, so phase-2 rules AIs, controller weights and
+# eval-spec conventions carry over: "attacker" = the side on the ball at the
+# start, "goalkeeper_att" = its keeper.
+PHASE_3_PLAYOUT = CurriculumPhase(
+    name="phase3_playout",
     phase_id=3,
-    scenario_key="pass",
-    reward_phase=1,
-    description="Passing scenarios with immobile/moving teammates.",
+    scenario_key="3v3_playout",
+    env_kwargs={"max_episode_s": _role_phase_max_episode_s("phase3")},
+    frozen_heads=list(PHASE_1_GET_POSSESSION.frozen_heads),
+    reward_phase=3,
+    description=(
+        "3v3 play-out: two outfield players and a keeper a side; turnovers play on; zero-sum team rewards "
+        "(reward.phase3.team_terminal)."
+    ),
+    roles={"attacker": "attacker", "defender": "defender", "keeper": "goalkeeper", "attacker_2": "attacker",
+           "defender_2": "defender", "keeper_att": "goalkeeper_att"},
+    config_key="phase3",
+    outcome_kind="playout",
+    attack_roles=frozenset({"attacker", "goalkeeper_att"}),
+    eval_specs=[
+        {"name": "all_neural_3v3",
+         "controllers": {"attacker": "neural", "defender": "neural", "goalkeeper": "neural",
+                         "goalkeeper_att": "neural"}},
+        # Fixed references (the phase-2 rules AIs; their play after a turnover
+        # is whatever those AIs do -- a stable yardstick, not a good opponent).
+        {"name": "attack_vs_rules_3v3",
+         "controllers": {"attacker": "neural", "goalkeeper_att": "neural", "defender": "rules", "goalkeeper": "rules"}},
+        {"name": "defence_vs_rules_3v3",
+         "controllers": {"attacker": "rules", "goalkeeper_att": "rules", "defender": "neural", "goalkeeper": "neural"}},
+    ],
 )
 
 PHASE_4_TACKLING = CurriculumPhase(
@@ -250,7 +285,7 @@ PHASE_4_TACKLING = CurriculumPhase(
 ALL_PHASES: list[CurriculumPhase] = [
     PHASE_1_GET_POSSESSION,
     PHASE_2_1V2,
-    PHASE_3_PASSING,
+    PHASE_3_PLAYOUT,
     PHASE_4_TACKLING,
 ]
 

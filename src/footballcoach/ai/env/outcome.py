@@ -19,6 +19,9 @@ for what actually happened):
     "goal"          - scoreboard changed.
     "saved"         - initial carrier's opponent goalkeeper took the ball.
     "dispossessed"  - initial carrier's opponent outfield player took the ball.
+    "keeper_hold"   - play-out trials only (detect_trial_outcome's ``playout``):
+                      a goalkeeper of either team took the ball after the
+                      initial carrier released it.
     "received"      - a TEAMMATE of the initial carrier took the ball; only
                       returned when ``teammate_reception_ends_trial`` is set
                       (passing drills). Otherwise a teammate's reception does
@@ -62,6 +65,7 @@ RAW_OUTCOME_KEYS: tuple[str, ...] = (
     "miss",
     "dispossessed",
     "received",
+    "keeper_hold",
     "box_possession",
     "opponent_box_possession",
     "course_complete",
@@ -75,6 +79,7 @@ RAW_OUTCOME_LABELS: dict[str, str] = {
     "miss": "Miss",
     "dispossessed": "Disp",
     "received": "Recv",
+    "keeper_hold": "GK hold",
     "box_possession": "Box",
     "opponent_box_possession": "Opp box",
     "course_complete": "Done",
@@ -163,6 +168,7 @@ def detect_trial_outcome(
     timeout_ticks: int,
     phase1_trainee_player_id: str | None = None,
     teammate_reception_ends_trial: bool = False,
+    playout: bool = False,
 ) -> tuple[str | None, bool]:
     """Returns (outcome_key, is_half_linger) if the trial is over, else (None, False).
 
@@ -177,6 +183,12 @@ def detect_trial_outcome(
     instead of an undifferentiated "box_possession" regardless of who
     reached which box. ``None`` (default, every pre-existing caller) keeps
     the original generic behaviour unchanged.
+
+    ``playout`` (phase 3, agent_plans/phase3_3v3_plan.md): outfield
+    turnovers do not end the trial. After the initial carrier has released
+    the ball, ANY goalkeeper (either team) holding it ends it with
+    "keeper_hold"; any other change of possession plays on. Goal, out and
+    offside are unchanged. Default False: the attack/defence trial above.
     """
     pitch = match.pitch
     ball = match.ball
@@ -215,7 +227,10 @@ def detect_trial_outcome(
     # trial, and a later loss to the defence is still caught. Until 2026-11-16
     # a teammate's reception fell through to "saved", ending a pass move as if
     # the keeper had the ball.
-    if ball_released and ball.possessed_by is not None and ball.possessed_by != initial_carrier_id:
+    if playout:
+        if ball_released and ball.possessed_by is not None and match.player_by_id(ball.possessed_by).is_goalkeeper:
+            return "keeper_hold", False
+    elif ball_released and ball.possessed_by is not None and ball.possessed_by != initial_carrier_id:
         repossessor = match.player_by_id(ball.possessed_by)        # a missing id is a bug: raise
         attacking_team = match.player_by_id(initial_carrier_id).team
         if repossessor.team != attacking_team:
@@ -307,7 +322,8 @@ ATTACK_DEFENCE_OUTCOME_KEYS: tuple[str, ...] = (
 ATTACK_DEFENCE_TERMINAL_RAW_OUTCOMES: frozenset = frozenset({"goal", "saved", "dispossessed", "miss", "offside"})
 
 
-def classify_attack_defence_outcome(raw_outcome: str, final_match: Match, *, attacking_team: Team) -> str:
+def classify_attack_defence_outcome(raw_outcome: str, final_match: Match, *, attacking_team: Team,
+                                    previous_possessor_id: str | None = None) -> str:
     """Map a trial's raw outcome and its final tick to the attack-vs-defence
     vocabulary (ATTACK_DEFENCE_OUTCOME_KEYS). Team-based, not id-based, so it
     holds for any number of attackers and defenders.
@@ -329,6 +345,9 @@ def classify_attack_defence_outcome(raw_outcome: str, final_match: Match, *, att
       trial goes on) reaches him beyond the attackers' line and his pickup is
       called (crashed specialists run 1 at iteration 6).
     - "timeout" is passed through (the env's own clock).
+
+    ``previous_possessor_id`` is accepted for the classifier interface
+    (RoleScenarioEnv passes it to every classifier) and unused here.
 
     "Last to possess" is Ball.last_touched_by_player_id, which only possession
     writes; a deflection off a grounded player does not change it, so such a
@@ -373,3 +392,85 @@ def classify_attack_defence_outcome(raw_outcome: str, final_match: Match, *, att
             return "shot_off_target"
         return "attacker_out"
     raise ValueError(f"no attack/defence outcome for raw outcome {raw_outcome!r}")
+
+
+# ---------------------------------------------------------------------------
+# Play-out phases (phase 3: two teams with keepers, turnovers play on)
+# ---------------------------------------------------------------------------
+
+# Every outcome classify_playout_outcome() returns, from the point of view of
+# the ATTACKING team (the team on the ball at kick-off). Reward tables give the
+# attacking team's reward per outcome; the defending team gets its negative
+# (zero-sum by team, curriculum/envs.py team_reward_table). Names shared with
+# the attack/defence vocabulary keep their meaning there ("goal", "saved",
+# "shot_off_target", "attacker_out", "offside"); "def_*" are the mirror image.
+PLAYOUT_OUTCOME_KEYS: tuple[str, ...] = (
+    "goal",                 # the attacking team scored (own goals: whoever's goal it went in)
+    "conceded",             # the defending team scored
+    "saved",                # defending keeper holds; the last possessor before him was an attacker
+    "def_keeper_back",      # defending keeper holds from his own side (back-pass, loose ball)
+    "att_keeper_save",      # attacking keeper holds; the last possessor before him was a defender
+    "att_keeper_back",      # attacking keeper holds from his own side
+    "shot_off_target",      # attacking team put it out, loose, over the goal line it attacks
+    "attacker_out",         # attacking team put it out anywhere else
+    "def_shot_off_target",  # defending team put it out, loose, over the goal line IT attacks
+    "defender_out",         # defending team put it out anywhere else
+    "offside",              # an attacking-team player called offside
+    "def_offside",          # a defending-team player called offside
+    "timeout",
+)
+
+PLAYOUT_TERMINAL_RAW_OUTCOMES: frozenset = frozenset({"goal", "keeper_hold", "miss", "offside"})
+
+
+def classify_playout_outcome(raw_outcome: str, final_match: Match, *, attacking_team: Team,
+                             previous_possessor_id: str | None = None) -> str:
+    """Map a play-out trial's raw outcome (detect_trial_outcome(playout=True))
+    to PLAYOUT_OUTCOME_KEYS, from the attacking team's point of view.
+
+    - "goal" / "conceded": which side's tally changed (Scoreboard counts own
+      goals for the team whose opponent's net it went in).
+    - "keeper_hold": whose keeper, and whether the last player to POSSESS the
+      ball before him (``previous_possessor_id``, tracked by the env) was an
+      opponent (a save) or his own side / nobody (a back-pass, a loose ball).
+    - "miss": the team of the last possessor (Ball.last_touched_by_player_id,
+      written only by possession) put it out; a loose ball over the goal line
+      that team attacks is its shot off target, anything else its "out".
+    - "offside": the called player's team.
+    """
+    if raw_outcome == "timeout":
+        return "timeout"
+    defending_team = Team.RIGHT if attacking_team == Team.LEFT else Team.LEFT
+    if raw_outcome == "goal":
+        sb = final_match.scoreboard
+        # Every trial is a fresh match at 0-0 and ends on its first goal.
+        if sb.left_goals == sb.right_goals:
+            raise ValueError(f"raw outcome 'goal' with a level scoreboard {sb.left_goals}-{sb.right_goals}")
+        scorer = Team.LEFT if sb.left_goals > sb.right_goals else Team.RIGHT
+        return "goal" if scorer == attacking_team else "conceded"
+    if raw_outcome == "offside":
+        call = final_match.offside_state.call
+        if call is None:
+            raise ValueError("raw outcome 'offside' without an offside call")
+        return "offside" if call.team == attacking_team else "def_offside"
+    ball = final_match.ball
+    if raw_outcome == "keeper_hold":
+        keeper = final_match.player_by_id_or_none(ball.possessed_by)
+        if keeper is None or not keeper.is_goalkeeper:
+            raise ValueError(f"raw outcome 'keeper_hold' with the ball held by {ball.possessed_by!r}")
+        prev = final_match.player_by_id_or_none(previous_possessor_id) if previous_possessor_id else None
+        save = prev is not None and prev.team != keeper.team
+        if keeper.team == defending_team:
+            return "saved" if save else "def_keeper_back"
+        return "att_keeper_save" if save else "att_keeper_back"
+    if raw_outcome == "miss":
+        toucher = final_match.player_by_id_or_none(ball.last_touched_by_player_id)
+        if toucher is None:
+            raise ValueError("ball went out but nobody has possessed it this trial")
+        half_length = final_match.pitch.half_length
+        over_line_it_attacks = ball.position.x > half_length if toucher.team == Team.LEFT else ball.position.x < -half_length
+        shot = over_line_it_attacks and ball.possessed_by is None
+        if toucher.team == attacking_team:
+            return "shot_off_target" if shot else "attacker_out"
+        return "def_shot_off_target" if shot else "defender_out"
+    raise ValueError(f"no play-out outcome for raw outcome {raw_outcome!r}")

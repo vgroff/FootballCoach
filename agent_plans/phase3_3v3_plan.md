@@ -244,3 +244,52 @@ phase mix 1:0.25 2:0.75; B 0.9, defender_2 0.9, defending keeper 0.9, own rules 
      ~0.75, so outcome filtering first.
   2. Extend PassModelExpert._pass beyond exactly 1 mate / 1 outfield opponent / 1 keeper (see "No
      pass labels with a second defender" above) and refit on expert labels. Also covers phase 3.
+
+## Step 3 implemented (2026-12-26, branch phase3-playout)
+
+User's go 2026-12-26 (phase 2 passed the gate after run122's rules-attacker mix fixed the defensive drift).
+
+Code:
+- `ai/curriculum/phases.py` PHASE_3_PLAYOUT replaces the PHASE_3_PASSING stub.
+  - Roles keep their phase-2 names, plus the attacking keeper as the new trained role `goalkeeper_att`.
+  - New phase field `attack_roles` (the side on the ball at the start; default {"attacker"}, so phase 2 is unchanged).
+  - Evals: all_neural_3v3, attack_vs_rules_3v3, defence_vs_rules_3v3.
+- Scenario `3v3_playout` (ui/scenarios.py): the phase-2 builder with every optional player present.
+  - New ScenarioDefinition flag `playout`, forwarded to detect_trial_outcome.
+- `ai/env/outcome.py`:
+  - detect_trial_outcome(playout=True): outfield turnovers play on; after the ball is released, either keeper holding it ends the trial ("keeper_hold").
+  - classify_playout_outcome / PLAYOUT_OUTCOME_KEYS, from the attacking team's view: goal / conceded; saved / def_keeper_back / att_keeper_save / att_keeper_back (save = the last possessor before the keeper was an opponent); shot_off_target / attacker_out / def_shot_off_target / defender_out (charged to the last possessor's team); offside / def_offside; timeout.
+- `ai/env/role_env.py`:
+  - tracks the previous possessor (passed to every classifier);
+  - opt-in team shaping, zero-sum: possession_per_s to the team that last possessed, and a ball-progress potential gamma*Phi(s') - Phi(s) with Phi = 0 at the end.
+- `ai/curriculum/envs.py`:
+  - outcome kind "playout";
+  - `reward.<phase>.team_terminal`: one table from the attacking side's view, negated for the other roles (team_reward_table);
+  - shaping gamma from ppo.gamma.
+- Cross-checkpoint evals split teams by phase.attack_roles (phase 2 unchanged).
+- `--copy-task-id 2:3` (new_phase_inputs.copy_task_id_column): phase 3's task-id input column starts as a copy of phase 2's on every network, so phase 3 starts out playing as phase 2. Zeroing (init_new_phase_inputs) would make it play as "no task id", which these weights never saw.
+
+Config (first guesses, all in ai_config.json):
+- `curriculum.phase3`: 60 s, all six players present, phase-2 tiers, every role neural, eval_seed_offset 2,000,000.
+- `reward.phase3.team_terminal`: goal +-4; save +-0.5, back-pass 0; shot off target 0.5, other out 1.0, offside 1.0 (charged to the team at fault); timeout 0.
+  - Timeout stays a true terminal, as in phase 2. The value net sees episode_elapsed_frac, so 0 at timeout is learnable.
+- Shaping: possession 0.02/s, progress_coef 0.2.
+
+Checks:
+- Rules playthrough, 40 seeds: goal 15, saved 14, shot off target 4, timeout 3, def_offside 2, att_keeper_save 2; mean ~21 s.
+- run122/checkpoint171, all six neural, 60 seeds:
+  - saved 29, goal 13, att_keeper_save 12, conceded 4, median 4 s;
+  - rewards exactly zero-sum: attacking roles +0.36, defending -0.36 per episode;
+  - per-step |possession| ~0.005, |progress| ~0.011 (max 0.2 = -Phi at the end).
+- Tests: tests/ai_scenario/test_phase3_playout.py (36) and test_phase3_training_smoke.py.
+  - Single-process phase-3 PPO cycle passes.
+  - The 2-process phase-2/3 mix cycle is NOT run yet (multi-process; not next to a live run).
+- Existing tests: only test_phase_mix's "phase 3 is unimplemented" check changed (now phase 4). The other failures in the files run (test_new_phase_inputs fixtures, test_phase2_role_env neural wiring, test_role_phase_eval dispatch, test_offside_match defence-call) fail identically on master.
+
+Open before / at the first phase-3 PPO:
+- Run the batched mixed smoke test (2 processes) when no training is live.
+- Cross-checkpoint ref: the phase-2 ref (run107/cycle3) never saw task id 3. For phase 3, use the starting checkpoint WITH the copied column as the ref.
+- Phase mix: keep phases 1-2 against forgetting (plan). Untested proposal: 1:0.1, 2:0.3, 3:0.6.
+- keeper_att has never been trained as neural. Watch his distribution and his saves on counters.
+- Eval cost grows with episode length (now ~4-7 s with phase-2 policies; up to 60 s).
+- Open questions above (GAE lambda over longer play-outs) still stand.

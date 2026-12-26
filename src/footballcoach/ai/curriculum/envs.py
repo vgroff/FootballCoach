@@ -50,10 +50,51 @@ def _attack_defence_outcomes():
     return ATTACK_DEFENCE_OUTCOME_KEYS, classify_attack_defence_outcome, ATTACK_DEFENCE_TERMINAL_RAW_OUTCOMES
 
 
+def _playout_outcomes():
+    from footballcoach.ai.env.outcome import (
+        PLAYOUT_OUTCOME_KEYS,
+        PLAYOUT_TERMINAL_RAW_OUTCOMES,
+        classify_playout_outcome,
+    )
+    return PLAYOUT_OUTCOME_KEYS, classify_playout_outcome, PLAYOUT_TERMINAL_RAW_OUTCOMES
+
+
 # outcome_kind -> () -> (outcome keys incl. "timeout", classifier, raw outcomes that end a trial)
 OUTCOME_KINDS: dict[str, Callable] = {
     "attack_defence": _attack_defence_outcomes,
+    "playout": _playout_outcomes,
 }
+
+
+def team_reward_table(phase: CurriculumPhase, team_terminal: dict) -> dict:
+    """role -> outcome -> reward for a zero-sum team phase: ``team_terminal``
+    (outcome -> the ATTACKING team's reward) for every role in
+    ``phase.attack_roles``, its negative for every other role."""
+    roles = set(phase.roles.values())
+    missing = phase.attack_roles - roles
+    if missing:
+        raise ValueError(f"{phase.name}: attack_roles {sorted(missing)} are not roles of the phase")
+    return {role: {k: (float(v) if role in phase.attack_roles else -float(v)) for k, v in team_terminal.items()}
+            for role in roles}
+
+
+def phase_reward_table(phase: CurriculumPhase, reward_cfg: dict) -> dict:
+    """The phase's role -> outcome -> reward table from its ``reward`` config
+    section: ``terminal`` (per role, as written) or ``team_terminal`` (one
+    zero-sum team table, team_reward_table). Exactly one of the two."""
+    has_role, has_team = "terminal" in reward_cfg, "team_terminal" in reward_cfg
+    if has_role == has_team:
+        raise ValueError(f"{phase.name}: reward.{phase.config_key} needs exactly one of 'terminal' / 'team_terminal'")
+    return team_reward_table(phase, reward_cfg["team_terminal"]) if has_team else reward_cfg["terminal"]
+
+
+def team_shaping_config(reward_cfg: dict, ppo_cfg: dict) -> Optional[dict]:
+    """reward.<phase>.shaping.team (RoleScenarioEnv team_shaping), with the
+    potential's gamma taken from ppo.gamma unless given. None when absent."""
+    team = ((reward_cfg.get("shaping") or {}).get("team") or None)
+    if not team:
+        return None
+    return {"gamma": float(ppo_cfg.get("gamma", 0.99)), **team}
 
 
 def outcome_keys_for_tag(episode_tag: str) -> tuple[str, ...]:
@@ -91,7 +132,9 @@ def build_role_env(phase: CurriculumPhase, *, controller_weights: Optional[dict]
         definition=by_key[phase.scenario_key],
         roles=phase.roles,
         controller_weights=controller_weights if controller_weights is not None else env_cfg["controllers"],
-        reward_table=cfg["reward"][phase.config_key]["terminal"],
+        reward_table=phase_reward_table(phase, cfg["reward"][phase.config_key]),
+        attack_roles=phase.attack_roles,
+        team_shaping=team_shaping_config(cfg["reward"][phase.config_key], cfg.get("ppo", {})),
         outcome_keys=outcome_keys,
         classify_outcome=classify,
         terminal_raw_outcomes=terminal_raw,

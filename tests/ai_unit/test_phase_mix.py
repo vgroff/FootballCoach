@@ -25,7 +25,7 @@ def test_validate_rejects_unknown_and_unimplemented_phases():
     with pytest.raises(ValueError, match="unknown phase"):
         mix.validate_training_mix({1: 1, 99: 1})
     with pytest.raises(ValueError, match="not implemented"):
-        mix.validate_training_mix({1: 1, 3: 1})
+        mix.validate_training_mix({1: 1, 4: 1})   # phase 4 is still a stub (phase 3 exists since 2026-12-26)
 
 
 def test_validate_rejects_a_role_phase_that_cannot_roll_neural(monkeypatch):

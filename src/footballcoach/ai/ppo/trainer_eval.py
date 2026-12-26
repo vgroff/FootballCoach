@@ -370,7 +370,7 @@ class TrainerEvalMixin:
                 return
         ref = self._cross_ckpt_ref
         specs = {s["name"]: s for s in rpe.specs_to_evaluate(phase)}
-        attack = {"attacker"}
+        attack = set(phase.attack_roles)
         defence = set(phase.roles.values()) - attack
         if workers is not None:
             try:

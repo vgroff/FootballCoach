@@ -79,6 +79,18 @@ class RoleScenarioEnv(ScenarioEnv):
         optional_players: player ids the built match may leave out whatever
             their role (e.g. the second attacker ``attacker_2`` under the 1v2
             builder's second_attacker_prob, whose role "attacker" is required).
+        attack_roles: the roles on the team that starts on the ball (the
+            attacking side). Used by the team shaping below (zero-sum: the
+            attacking roles get +F, every other role -F).
+        team_shaping: per-step team shaping, opt-in (None/empty = off; phase 3,
+            reward.<phase>.shaping.team): {"possession_per_s": c} pays c per
+            second to the team that last POSSESSED the ball
+            (Ball.last_touched_by_player_id); {"progress_coef": k, "gamma": g}
+            is a ball-position potential Phi = k * (ball x toward the defended
+            goal) / half_length for the attacking team, paid as
+            g * Phi(s') - Phi(s) per decision with Phi = 0 at the end of the
+            episode (policy-invariant; telescopes to -Phi(s0)). Both
+            zero-sum between the teams.
         Several players may share a role (copies): each rolls his own
         controller from the role's weights and is paid from the role's table.
         Remaining arguments are ScenarioEnv's.
@@ -100,6 +112,8 @@ class RoleScenarioEnv(ScenarioEnv):
         optional_roles=frozenset(),
         optional_players=frozenset(),
         controller_weights_2v2: Optional[dict] = None,
+        attack_roles=frozenset({"attacker"}),
+        team_shaping: Optional[dict] = None,
         **kwargs,
     ):
         if not roles:
@@ -178,6 +192,19 @@ class RoleScenarioEnv(ScenarioEnv):
         self._gk_shaping_coef: float = float((_shape.get("goalkeeper") or {}).get("save_target_coef", 0.0))
         self._gk_prev_dist: float | None = None
         self._gk_shaping_step: float = 0.0
+        self.attack_roles = frozenset(attack_roles)
+        _ts = dict(team_shaping or {})
+        unknown = set(_ts) - {"possession_per_s", "progress_coef", "gamma"}
+        if unknown:
+            raise ValueError(f"team_shaping: unknown key(s) {sorted(unknown)}")
+        self._possession_per_s = float(_ts.get("possession_per_s", 0.0))
+        self._progress_coef = float(_ts.get("progress_coef", 0.0))
+        self._progress_gamma = float(_ts.get("gamma", 1.0))
+        self._phi_prev: float = 0.0
+        # Who POSSESSED the ball now and before him (play-out keeper holds:
+        # save vs back-pass), updated every tick of the live trial.
+        self._cur_possessor: Optional[str] = None
+        self._prev_possessor: Optional[str] = None
 
     # ------------------------------------------------------------------
 
@@ -300,6 +327,8 @@ class RoleScenarioEnv(ScenarioEnv):
             player.current_order = None
 
         self._gk_prev_dist = None
+        self._cur_possessor, self._prev_possessor = match.ball.possessed_by, None
+        self._phi_prev = self._progress_phi(match)
         self._episode_index += 1
         self._match_logger.reset()
         match.match_logger = self._match_logger
@@ -373,11 +402,17 @@ class RoleScenarioEnv(ScenarioEnv):
 
         raw_outcome: Optional[str] = None
         kicks = armed_kicks = 0
+        possession_att = 0.0   # attacking team's possession shaping this step (the defence gets minus)
         for tick_idx in range(self._ticks_per_decision):
             tick_done = self._loop.step(skip_state_timers=(timers_already_advanced and tick_idx == 0))
             self._episode_ticks += 1
+            tick_match = self._loop.last_completed_trial_match if tick_done else self._loop.match
             if self._gk_shaping_coef:
-                self._keeper_shaping_tick(self._loop.last_completed_trial_match if tick_done else self._loop.match)
+                self._keeper_shaping_tick(tick_match)
+            if self._possession_per_s:
+                possession_att += self._possession_tick(tick_match)
+            if not tick_done:
+                self._track_possessor(tick_match.ball.possessed_by)
             if trainee.kicked_this_tick:
                 kicks += 1
                 if trainee.kick_armed:
@@ -395,18 +430,28 @@ class RoleScenarioEnv(ScenarioEnv):
         outcome = None
         if done:
             outcome = "timeout" if timed_out else self._classify_outcome(
-                raw_outcome, final_match, attacking_team=self._attacking_team)
+                raw_outcome, final_match, attacking_team=self._attacking_team,
+                previous_possessor_id=self._previous_possessor_of(final_match.ball.possessed_by))
             if outcome not in self.outcome_keys:
                 raise ValueError(f"classifier returned {outcome!r}, not in this phase's outcome_keys")
             info.trial_outcome = outcome
 
         shaping, self._gk_shaping_step = self._gk_shaping_step, 0.0
+        progress_att = 0.0
+        if self._progress_coef:
+            phi_next = 0.0 if done else self._progress_phi(match)
+            progress_att = self._progress_gamma * phi_next - self._phi_prev
+            self._phi_prev = phi_next
 
         def _reward(pid: str) -> tuple[float, dict]:
             r, comps = (terminal_outcome_reward(self.reward_table, self.roles[pid], outcome) if done else (0.0, {}))
             if self.roles[pid] == "goalkeeper" and self._gk_shaping_coef:
                 r += shaping
                 comps = {**comps, "gk_save_target": shaping}
+            if self._possession_per_s or self._progress_coef:
+                sign = 1.0 if self.roles[pid] in self.attack_roles else -1.0
+                r += sign * (possession_att + progress_att)
+                comps = {**comps, "team_possession": sign * possession_att, "team_progress": sign * progress_att}
             return r, comps
 
         reward, self.last_reward_components = _reward(self.trainee_player_id)
@@ -462,6 +507,37 @@ class RoleScenarioEnv(ScenarioEnv):
         if done and self.last_terminal_match is not None:
             return self._get_obs(match=self.last_terminal_match), reward, done, info
         return self._get_obs(), reward, done, info
+
+    def _track_possessor(self, holder: Optional[str]) -> None:
+        if holder is not None and holder != self._cur_possessor:
+            self._prev_possessor, self._cur_possessor = self._cur_possessor, holder
+
+    def _previous_possessor_of(self, holder: Optional[str]) -> Optional[str]:
+        """The last player other than ``holder`` to possess the ball this
+        trial (the terminal tick itself is not tracked: the loop has already
+        moved on to the next trial's match)."""
+        return self._cur_possessor if holder != self._cur_possessor else self._prev_possessor
+
+    def _possession_tick(self, match) -> float:
+        """One tick of possession shaping, attacking team's view: +c*dt if the
+        attacking team last possessed the ball, -c*dt if the defence did, 0
+        before anyone has."""
+        if match is None:
+            return 0.0
+        holder = match.player_by_id_or_none(match.ball.last_touched_by_player_id)
+        if holder is None:
+            return 0.0
+        return (1.0 if holder.team == self._attacking_team else -1.0) * self._possession_per_s * self._dt_s
+
+    def _progress_phi(self, match) -> float:
+        """Ball-progress potential, attacking team's view: progress_coef times
+        the ball's x toward the defended goal over half_length (in [-k, k])."""
+        if not self._progress_coef or self._attacking_team is None:
+            return 0.0
+        from footballcoach.entities.player import Team
+        sign = 1.0 if self._attacking_team == Team.LEFT else -1.0
+        x = max(-1.0, min(1.0, sign * match.ball.position.x / match.pitch.half_length))
+        return self._progress_coef * x
 
     def _keeper_shaping_tick(self, match) -> None:
         """One tick of the keeper's save-target shaping: while the ball is

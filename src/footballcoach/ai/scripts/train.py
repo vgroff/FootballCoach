@@ -91,6 +91,11 @@ def main() -> None:
                              "still drives pre-training, the PPG value refit and the periodic evals. "
                              "Default: ai_config.json curriculum.training_phase_mix if set, else --phase "
                              "alone. Needs ppo.batched_rollout.")
+    parser.add_argument("--copy-task-id", default=None, metavar="SRC:DST",
+                        help="Once, when starting a new phase from a checkpoint trained with task ids: copy phase "
+                             "SRC's task-id input column into phase DST's on every network (e.g. 2:3), so phase DST "
+                             "starts out playing as phase SRC does (ai/ppo/new_phase_inputs.copy_task_id_column). "
+                             "Not when resuming.")
     parser.add_argument("--init-new-phase-inputs", action="store_true",
                         help="Once, when starting from a checkpoint trained without task ids in its rows (every "
                              "checkpoint before 2026-11-16) or before adding a phase: zero the task-id input "
@@ -996,6 +1001,13 @@ def main() -> None:
         _init_phases = sorted(trainer.phase_mix) if trainer.phase_mix is not None else [args.phase]
         _zero = ["is_goalkeeper"] if any("goalkeeper" in PHASES_BY_ID[p].roles.values() for p in _init_phases) else []
         for _row in init_new_phase_inputs(trainer, task_phases=_init_phases, zero_player_features=_zero):
+            log.info(f"  [new phase inputs] {_row['network']}.{_row['layer']} {_row['column']}: "
+                     f"{_row['action']} (norm {_row['norm_before']:.3f} -> {_row['norm_after']:.3f})")
+
+    if args.copy_task_id:
+        from footballcoach.ai.ppo.new_phase_inputs import copy_task_id_column
+        _src, _dst = (int(x) for x in args.copy_task_id.split(":"))
+        for _row in copy_task_id_column(trainer, src_phase=_src, dst_phase=_dst):
             log.info(f"  [new phase inputs] {_row['network']}.{_row['layer']} {_row['column']}: "
                      f"{_row['action']} (norm {_row['norm_before']:.3f} -> {_row['norm_after']:.3f})")
 
