@@ -303,3 +303,18 @@ Open before / at the first phase-3 PPO:
 - Watch: KL/clip, phase-3 outcome mix and episode length, eval cost (60 s cap), cross-play and vs-rules bins for every role, keeper_att behaviour.
 - Known quirk (untested whether it matters): `_eval_cross_checkpoint` increments its cadence counter once per role phase, so with phases 2 and 3 the two phases' cross evals land on staggered rounds (each still every 5 rounds).
 - Still TODO: relax direction_max_grad_norm (100% clip rate).
+
+## 2026-12-27: run123 -> run124 (eval cadence only)
+
+- run123 (ckpts 1-121, ~17 h): 3v3 attack vs rules 46% -> 62-65%; cross-play vs the start: our attack 26% -> 36-40%, old attack vs our defence 26% -> 19-22%. Defence vs rules attackers drifted 12% -> 18-21% (~06:00) and recovered by itself to 10-12% by ~11:00; phase-2 keepers did the same (~15 -> 18 -> 15-16%). One KL spike at ckpt47 (single move_dir row, ratio 555), not repeated.
+- New behaviour: counter-attack goals (our defence scoring after winning the ball), 22% -> 38% in defence_vs_rules_3v3.
+- run124 from run123 checkpoint121, same flags (no --copy-task-id). Only change: the three 3v3 specs on eval.role_eval_every_n_by_spec = 5 (run123 eval rounds were 10-18 min vs ~4 min rollout + update).
+- direction_max_grad_norm left at 4.0, see the analysis below.
+
+### direction_max_grad_norm (analysis, no change)
+
+Direction params have their own Adam group (LR 3e-5, eps 1e-5); the clip runs right before optimizer.step. run123: per-step pre-clip norm mean 13.2 (within-update std 5.4), per-update max median 37 / p90 46 / max 283; move_direction ~11 of it, kick_direction ~2.6.
+- Adam is invariant to a constant gradient rescale, so a clip that fires on every step does not throttle the step size; it rescales every minibatch to norm 4, i.e. weights minibatches equally instead of by raw norm. (Analytic + code-verified, not measured.)
+- What it does do: outlier minibatches (283 = 20x the mean) count no more than a normal one. Unclipped, one such step would inflate Adam's second moment for ~1/(1-beta2) steps and shrink later direction steps.
+- Raising the clip (e.g. to ~40, so it only catches outliers) would barely change steady-state learning speed, but give a transient ~3x larger direction step for a few updates, since Adam's v is calibrated to norm-4 gradients. The lever for faster direction learning is direction LR, not the clip.
+- Side effect: move_dir and kick_dir share one clip group, so kick_dir's per-step weight depends on move_dir's norm (move_dir dominates). Untested whether that matters; separate groups would be the fix.

@@ -131,8 +131,12 @@
       "all_neural_own_keeper_2v2": 5,
       "all_neural_train_tiers_own_keeper_2v2": 5,
       "all_neural_two_defenders_2v2": 5,
-      "all_neural_train_tiers_two_defenders_2v2": 5
+      "all_neural_train_tiers_two_defenders_2v2": 5,
+      "all_neural_3v3": 5,
+      "attack_vs_rules_3v3": 5,
+      "defence_vs_rules_3v3": 5
     },
+    "_comment_role_eval_every_n_by_spec_20261227": "User 2026-12-27 (run124): the three phase-3 specs (60 s cap, ~4 min per round together) also every 5th role-eval round. In run123 eval rounds took 10-18 min against ~4 min of rollout + update, about two-thirds of wall time.",
     "_comment_role_eval_every_n_by_spec_20261218": "User 2026-12-18 (PPO run108): the all-neural self-play specs (6.1 of the 8.2 min of role evals per checkpoint, and flat by design in self-play) every 5th rollout (1, 6, 11, ...); the vs-rules specs (~2 min, real skill against a fixed opponent, incl. attackers_vs_rules_2v2 = passing) every rollout. Nothing dropped, so numbers stay comparable with earlier runs.",
     "_comment_role_eval_every_n_rollouts_20261218": "Role-phase (phase 2) evals on rollouts 1, 1+n, 1+2n, ... (PPOTrainer._run_rollout_evals). 1 = every rollout, as before. Measured on phase2_run104 checkpoint 6->7: evals 10.7 of 13.5 min (role evals 8.2 min: 19 specs x 460 episodes, the six all-neural 2v2/3v3 ones 5.6 min; phase-1 snapshot comparisons 2.1 min every 2nd rollout), training 2.8 min. They run strictly between rollouts, so they are pure overhead.",
     "cross_checkpoint_eval": {

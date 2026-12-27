@@ -22,7 +22,8 @@ Examples::
     uv run python scripts/checkpoint_compare_gifs.py --old A.pt --new B.pt --seeds 70122 70066 --out results/gifs
 
 --select: pass_improved (default; new passes + goal, old no goal), improved (new goal, old no goal),
-regressed (old goal, new no goal), differ (outcomes differ), any.
+regressed (old goal, new no goal), differ (outcomes differ), any,
+counter_goal (phase 3: new conceded, old did not).
 Spec names are phase eval_specs names (e.g. attackers_vs_rules_2v2, all_neural_2v2). Single process.
 """
 from __future__ import annotations
@@ -159,6 +160,9 @@ SELECTORS = {
     "regressed": lambda o, n: o[1] == "goal" and n[1] != "goal",
     "differ": lambda o, n: o[1] != n[1],
     "any": lambda o, n: True,
+    # Phase 3 play-out: the team that started without the ball scored (outcome "conceded");
+    # render with a negative --crop-from-x (e.g. -53) so the counter-attack stays in frame.
+    "counter_goal": lambda o, n: n[1] == "conceded" and o[1] != "conceded",
 }
 
 
