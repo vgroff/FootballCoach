@@ -318,3 +318,14 @@ Direction params have their own Adam group (LR 3e-5, eps 1e-5); the clip runs ri
 - What it does do: outlier minibatches (283 = 20x the mean) count no more than a normal one. Unclipped, one such step would inflate Adam's second moment for ~1/(1-beta2) steps and shrink later direction steps.
 - Raising the clip (e.g. to ~40, so it only catches outliers) would barely change steady-state learning speed, but give a transient ~3x larger direction step for a few updates, since Adam's v is calibrated to norm-4 gradients. The lever for faster direction learning is direction LR, not the clip.
 - Side effect: move_dir and kick_dir share one clip group, so kick_dir's per-step weight depends on move_dir's norm (move_dir dominates). Untested whether that matters; separate groups would be the fix.
+
+## 2026-12-29: is run124 still improving? (cross-play vs its own recent checkpoints)
+
+I had called run124 "plateaued" from flat cross-play vs the fixed phase-3-start ref and flat vs-rules. Retracted: that ref saturates. Probe (single process, all_neural_3v3 seeds, 460 episodes each), new = run124 ckpt428:
+
+| old ckpt | old vs old (goal / conceded) | new attack vs old defence | old attack vs new defence |
+|---|---|---|---|
+| ckpt215 (~10 h back) | 39.3 / 11.7 | 42.4 / 11.1 | 33.7 / 13.9 |
+| ckpt1 (~20 h back) | 37.0 / 16.1 | 43.3 / 9.3 | 34.1 / 16.3 |
+
+Goal-difference margin of the new side vs the old-vs-old baseline: vs ckpt215 attack +3.7, defence +7.8 (sum +11.5, ~1.9 sigma); vs ckpt1 attack +13.1, defence +3.1 (sum +16.2, ~2.6 sigma). Still improving, slowly; larger gap to the older checkpoint, as it should be. Next ref for cross-play should be a recent checkpoint, not the phase-3 start.
