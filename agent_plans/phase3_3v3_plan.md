@@ -350,3 +350,23 @@ Built (opt-in, off): `ai/env/positional_shaping.py`, wired in RoleScenarioEnv (`
 
 - User go. run125 from run124 checkpoint466, same flags as run124 (`--phase 3 --phase-mix 1:0.1,2:0.3,3:0.6`), `--checkpoint-dir checkpoints/phase3_run125`. Only changes: reward.phase3.shaping.player scale 0 -> 1.0, and the cross-play ref moved to `checkpoints/phase3_ref/run124_ckpt466.pt` (plain copy of the start checkpoint).
 - Watch: still-fraction / P(exec_move) with a teammate on the ball (P1 probe every few hours), completed passes per episode, cross-play GD vs the new ref, vs-rules bins, KL/clip. Expect a possible early attack dip (runs nobody leads yet). Off-switch: scale 0.5 then 0 at restarts, with the user's go.
+
+## 2026-12-29: gate softening sweep -> run126
+
+run125 stopped at checkpoint41 (~4.5 h; off-ball P(exec_move) with a teammate on the ball 0.02 -> 0.04 at ckpt31; cross-play vs run124 ckpt466 level to +10 GD points). User: sweep Bernoulli-head resets (train.py --reset-bernoullis: gate Linear weight+bias x scale = logit temperature) and the gate edge band, find the elbow, restart with it.
+
+Method: run125 ckpt41 modified vs itself unmodified, all_neural_3v3 spec seeds, 460 episodes per direction, STOCHASTIC play (a logit scale keeps the sign, so deterministic play is unchanged). Metric: change in goal difference, modified-attack direction + modified-defence direction, vs the unmodified baseline (goal 39.1%, conceded 12.6%); se ~0.05. Edge band tested as a play-time clamp of gate P to [p, 1-p] (the limit the soft penalty pulls toward).
+
+| single head | 0.8 | 0.65 | 0.6 | 0.55 | 0.5 | 0.35 |
+|---|---|---|---|---|---|---|
+| exec_move | -0.03 | -0.02 | -0.10 | -0.15 | -0.19 | -0.43 |
+| sprint | -0.01 | -0.02 | | | -0.11 | -0.20 |
+| kick | -0.02 | -0.08 | | | -0.12 | -0.27 |
+| tackle | | +0.00 | | | | -0.00 |
+
+Clamp all four gates: p 0.01 -0.08, 0.02 -0.15, 0.03 -0.22, 0.05 -0.35, 0.1 -0.54 (kick alone at 0.01: -0.04). Clamp exec_move only: 0.03 -0.10, 0.05 -0.17, 0.1 -0.29. Combos (exec/sprint/kick/tackle): 0.7/0.8/1/0.5 -0.04; 0.65/0.8/1/0.5 -0.06; 0.7/0.7/0.8/0.5 -0.08; 0.65/0.65/1/0.5 -0.09; 0.65/0.65/0.8/0.5 -0.10; 0.6/0.6/0.8/0.5 -0.19; +exec clamp 0.03 / 0.05 on top of 0.65/0.65/0.8/0.5: -0.15 / -0.21. Softenings compound (combos cost more than the sum of singles).
+
+Edge penalty: the current band (0.003) only touches 10-14% of off-ball "teammate on the ball" decisions (median P 0.011); it would need ~0.03 to reach most of them, and every widening costs more than the chosen reset. Band left at 0.003.
+
+Chosen (elbow): exec_move 0.65, sprint 0.8, kick 1.0, tackle 0.5 (-0.06, ~1 se). Off-ball median P(exec_move) 0.011 -> ~0.05.
+run126: `--checkpoint checkpoints/phase3_run125/checkpoint41.pt --reset-bernoullis --bernoulli-scale-exec-move 0.65 --bernoulli-scale-sprint 0.8 --bernoulli-scale-kick 1.0 --bernoulli-scale-tackle 0.5 --checkpoint-dir checkpoints/phase3_run126`, otherwise as run125 (mix 1:0.1,2:0.3,3:0.6, positional shaping scale 1, cross-play ref run124 ckpt466). Expect early evals ~0.03 GD per direction lower from the softening; watch whether PPO re-sharpens exec_move quickly (gate entropy, P1 probe).
