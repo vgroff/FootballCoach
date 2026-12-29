@@ -23,6 +23,7 @@ from __future__ import annotations
 import random
 from typing import Callable, Optional
 
+from footballcoach.ai.env.outcome import PossessorTracker
 from footballcoach.ai.env.reward import EMAFilter, terminal_outcome_reward, validate_terminal_reward_table
 from footballcoach.ai.env.scenario_env import ScenarioEnv, StepInfo
 from footballcoach.ai.obs.schema import ObservationBatch
@@ -203,8 +204,7 @@ class RoleScenarioEnv(ScenarioEnv):
         self._phi_prev: float = 0.0
         # Who POSSESSED the ball now and before him (play-out keeper holds:
         # save vs back-pass), updated every tick of the live trial.
-        self._cur_possessor: Optional[str] = None
-        self._prev_possessor: Optional[str] = None
+        self._possessors = PossessorTracker()
 
     # ------------------------------------------------------------------
 
@@ -327,7 +327,7 @@ class RoleScenarioEnv(ScenarioEnv):
             player.current_order = None
 
         self._gk_prev_dist = None
-        self._cur_possessor, self._prev_possessor = match.ball.possessed_by, None
+        self._possessors.reset(match.ball.possessed_by)
         self._phi_prev = self._progress_phi(match)
         self._episode_index += 1
         self._match_logger.reset()
@@ -509,14 +509,13 @@ class RoleScenarioEnv(ScenarioEnv):
         return self._get_obs(), reward, done, info
 
     def _track_possessor(self, holder: Optional[str]) -> None:
-        if holder is not None and holder != self._cur_possessor:
-            self._prev_possessor, self._cur_possessor = self._cur_possessor, holder
+        self._possessors.track(holder)
 
     def _previous_possessor_of(self, holder: Optional[str]) -> Optional[str]:
         """The last player other than ``holder`` to possess the ball this
         trial (the terminal tick itself is not tracked: the loop has already
         moved on to the next trial's match)."""
-        return self._cur_possessor if holder != self._cur_possessor else self._prev_possessor
+        return self._possessors.previous_of(holder)
 
     def _possession_tick(self, match) -> float:
         """One tick of possession shaping, attacking team's view: +c*dt if the

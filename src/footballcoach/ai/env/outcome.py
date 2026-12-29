@@ -423,6 +423,29 @@ PLAYOUT_OUTCOME_KEYS: tuple[str, ...] = (
 PLAYOUT_TERMINAL_RAW_OUTCOMES: frozenset = frozenset({"goal", "keeper_hold", "miss", "offside"})
 
 
+class PossessorTracker:
+    """Who possessed the ball last, and who before them, over one play-out
+    trial: the ``previous_possessor_id`` classify_playout_outcome needs to tell
+    a keeper's save from a back-pass. Shared by RoleScenarioEnv and the UI's
+    play-out scenarios. Feed it every non-terminal tick's ``ball.possessed_by``."""
+
+    def __init__(self, holder: str | None = None):
+        self.reset(holder)
+
+    def reset(self, holder: str | None = None) -> None:
+        self.current: str | None = holder
+        self.previous: str | None = None
+
+    def track(self, holder: str | None) -> None:
+        if holder is not None and holder != self.current:
+            self.previous, self.current = self.current, holder
+
+    def previous_of(self, holder: str | None) -> str | None:
+        """The last player other than ``holder`` to possess the ball this trial
+        (the terminal tick itself is not tracked)."""
+        return self.current if holder != self.current else self.previous
+
+
 def classify_playout_outcome(raw_outcome: str, final_match: Match, *, attacking_team: Team,
                              previous_possessor_id: str | None = None) -> str:
     """Map a play-out trial's raw outcome (detect_trial_outcome(playout=True))
