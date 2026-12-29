@@ -345,3 +345,8 @@ Built (opt-in, off): `ai/env/positional_shaping.py`, wired in RoleScenarioEnv (`
 - Calibration (250 all-network episodes, scale 1): per-decision shaping std 0.025-0.03 per player (existing team shaping 0.031); episode sum |F| 0.2-0.28; mean terminal |r| 1.9. Largest single steps (p99 ~ +0.1-0.14) are possession switches (attack terms <-> marking).
 - Expectation (untested): with P(exec_move) ~0.02 the policy gradient on that head is ~p(1-p) x the advantage gap, so a gentle shaping may move it slowly. Primary metric to watch: P(exec_move) / still-fraction with a teammate on the ball (the P1 probe), plus completed passes / episode and cross-play GD. Early on the attack may dip (runs nobody leads) until passers adapt.
 - Off-switch: lower `scale` at a restart (fresh run dir), e.g. 1 -> 0.5 -> 0. Removing it shifts value targets by Phi(s) (|Phi| mostly < 0.3), small vs terminal +-4.
+
+## 2026-12-29: run125 (positional shaping on)
+
+- User go. run125 from run124 checkpoint466, same flags as run124 (`--phase 3 --phase-mix 1:0.1,2:0.3,3:0.6`), `--checkpoint-dir checkpoints/phase3_run125`. Only changes: reward.phase3.shaping.player scale 0 -> 1.0, and the cross-play ref moved to `checkpoints/phase3_ref/run124_ckpt466.pt` (plain copy of the start checkpoint).
+- Watch: still-fraction / P(exec_move) with a teammate on the ball (P1 probe every few hours), completed passes per episode, cross-play GD vs the new ref, vs-rules bins, KL/clip. Expect a possible early attack dip (runs nobody leads yet). Off-switch: scale 0.5 then 0 at restarts, with the user's go.
