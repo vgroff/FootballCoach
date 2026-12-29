@@ -92,6 +92,10 @@ class RoleScenarioEnv(ScenarioEnv):
             g * Phi(s') - Phi(s) per decision with Phi = 0 at the end of the
             episode (policy-invariant; telescopes to -Phi(s0)). Both
             zero-sum between the teams.
+        player_shaping: per-player positional potentials, opt-in (None = off;
+            reward.<phase>.shaping.player, ai/env/positional_shaping.py): each
+            outfield player is paid gamma * Phi_i(s') - Phi_i(s) per decision,
+            Phi_i = 0 at the end of the episode (policy-invariant scaffolding).
         Several players may share a role (copies): each rolls his own
         controller from the role's weights and is paid from the role's table.
         Remaining arguments are ScenarioEnv's.
@@ -115,6 +119,7 @@ class RoleScenarioEnv(ScenarioEnv):
         controller_weights_2v2: Optional[dict] = None,
         attack_roles=frozenset({"attacker"}),
         team_shaping: Optional[dict] = None,
+        player_shaping=None,
         **kwargs,
     ):
         if not roles:
@@ -202,6 +207,10 @@ class RoleScenarioEnv(ScenarioEnv):
         self._progress_coef = float(_ts.get("progress_coef", 0.0))
         self._progress_gamma = float(_ts.get("gamma", 1.0))
         self._phi_prev: float = 0.0
+        # Per-player positional potentials (PositionalShapingConfig or None) and
+        # each player's {term: Phi} at the previous decision.
+        self._player_shaping = player_shaping
+        self._pos_phi_prev: dict[str, dict[str, float]] = {}
         # Who POSSESSED the ball now and before him (play-out keeper holds:
         # save vs back-pass), updated every tick of the live trial.
         self._possessors = PossessorTracker()
@@ -329,6 +338,7 @@ class RoleScenarioEnv(ScenarioEnv):
         self._gk_prev_dist = None
         self._possessors.reset(match.ball.possessed_by)
         self._phi_prev = self._progress_phi(match)
+        self._pos_phi_prev = self._positional_phi(match)
         self._episode_index += 1
         self._match_logger.reset()
         match.match_logger = self._match_logger
@@ -442,6 +452,14 @@ class RoleScenarioEnv(ScenarioEnv):
             phi_next = 0.0 if done else self._progress_phi(match)
             progress_att = self._progress_gamma * phi_next - self._phi_prev
             self._phi_prev = phi_next
+        positional: dict[str, dict[str, float]] = {}
+        if self._player_shaping is not None:
+            pos_next = {} if done else self._positional_phi(match)
+            g = self._player_shaping.gamma
+            for pid, prev in self._pos_phi_prev.items():
+                nxt = pos_next.get(pid, {})
+                positional[pid] = {t: g * nxt.get(t, 0.0) - v for t, v in prev.items()}
+            self._pos_phi_prev = pos_next
 
         def _reward(pid: str) -> tuple[float, dict]:
             r, comps = (terminal_outcome_reward(self.reward_table, self.roles[pid], outcome) if done else (0.0, {}))
@@ -452,6 +470,11 @@ class RoleScenarioEnv(ScenarioEnv):
                 sign = 1.0 if self.roles[pid] in self.attack_roles else -1.0
                 r += sign * (possession_att + progress_att)
                 comps = {**comps, "team_possession": sign * possession_att, "team_progress": sign * progress_att}
+            if self._player_shaping is not None:
+                terms = positional.get(pid, {})
+                f = sum(terms.values())
+                r += f
+                comps = {**comps, "pos_shaping": f, **{f"pos_{t}": v for t, v in terms.items()}}
             return r, comps
 
         reward, self.last_reward_components = _reward(self.trainee_player_id)
@@ -537,6 +560,13 @@ class RoleScenarioEnv(ScenarioEnv):
         sign = 1.0 if self._attacking_team == Team.LEFT else -1.0
         x = max(-1.0, min(1.0, sign * match.ball.position.x / match.pitch.half_length))
         return self._progress_coef * x
+
+    def _positional_phi(self, match) -> dict[str, dict[str, float]]:
+        """player_id -> {term: Phi} for this match (positional_shaping), {} when off."""
+        if self._player_shaping is None:
+            return {}
+        from footballcoach.ai.env.positional_shaping import player_potentials
+        return player_potentials(match, self._player_shaping)
 
     def _keeper_shaping_tick(self, match) -> None:
         """One tick of the keeper's save-target shaping: while the ball is

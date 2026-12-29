@@ -80,3 +80,39 @@ def test_one_mixed_phase2_phase3_cycle_through_the_batched_workers(tmp_path, mon
     assert "phase2=4/8 env slots" in text and "phase3=4/8 env slots" in text
     assert "phase3_playout[" in text
     assert trainer._total_steps >= 600
+
+
+_SHAPING = {"scale": 1.0, "offside_per_m": 0.01, "behind_per_m": 0.006, "crowd_coef": 0.05, "mark_per_m": 0.008,
+            "goalside_per_m": 0.004}
+
+
+def _with_player_shaping(cfg, monkeypatch, tmp_path):
+    monkeypatch.setitem(cfg["reward"]["phase3"].setdefault("shaping", {}), "player", dict(_SHAPING))
+    (tmp_path / "ai_config.json").write_text(json.dumps(cfg))
+
+
+def test_one_single_process_phase3_cycle_with_player_shaping(tmp_path, monkeypatch, caplog):
+    cfg = _config(tmp_path, monkeypatch, n_processes=1)
+    _with_player_shaping(cfg, monkeypatch, tmp_path)
+    from footballcoach.ai.curriculum.envs import build_role_env
+    from footballcoach.ai.curriculum.phases import PHASES_BY_ID
+    trainer = _trainer(3)
+    env = build_role_env(PHASES_BY_ID[3])
+    assert env._player_shaping is not None and env._player_shaping.mark_per_m == _SHAPING["mark_per_m"]
+    with caplog.at_level(logging.INFO, logger="footballcoach"):
+        trainer.train(env, total_steps=300, phase_id=3)
+    assert "Training complete" in caplog.text
+
+
+def test_one_mixed_phase2_phase3_cycle_with_player_shaping(tmp_path, monkeypatch, caplog):
+    """Two worker processes (they read the shaping from the config file): do not run next to a live run."""
+    cfg = _config(tmp_path, monkeypatch, n_processes=2)
+    for phase in ("phase2", "phase3"):
+        monkeypatch.setitem(cfg["curriculum"][phase], "max_episode_s", 3.0)
+    _with_player_shaping(cfg, monkeypatch, tmp_path)
+    trainer = _trainer(2)
+    trainer.phase_mix = {2: 1.0, 3: 1.0}
+    with caplog.at_level(logging.INFO, logger="footballcoach"):
+        trainer.train(None, total_steps=600, phase_id=2)
+    assert "phase3_playout[" in caplog.text
+    assert trainer._total_steps >= 600

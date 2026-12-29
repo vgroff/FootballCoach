@@ -115,6 +115,7 @@ def build_role_env(phase: CurriculumPhase, *, controller_weights: Optional[dict]
     from ``reward[phase.config_key].terminal``. ``controller_weights``
     replaces the configured per-role weights (e.g. for a playthrough)."""
     from footballcoach.ai.config import load_ai_config
+    from footballcoach.ai.env.positional_shaping import player_shaping_config
     from footballcoach.ai.env.role_env import RoleScenarioEnv
     from footballcoach.ui.scenarios import SCENARIOS
 
@@ -135,6 +136,7 @@ def build_role_env(phase: CurriculumPhase, *, controller_weights: Optional[dict]
         reward_table=phase_reward_table(phase, cfg["reward"][phase.config_key]),
         attack_roles=phase.attack_roles,
         team_shaping=team_shaping_config(cfg["reward"][phase.config_key], cfg.get("ppo", {})),
+        player_shaping=player_shaping_config(cfg["reward"][phase.config_key], cfg.get("ppo", {})),
         outcome_keys=outcome_keys,
         classify_outcome=classify,
         terminal_raw_outcomes=terminal_raw,
