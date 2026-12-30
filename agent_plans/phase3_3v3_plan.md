@@ -370,3 +370,21 @@ Edge penalty: the current band (0.003) only touches 10-14% of off-ball "teammate
 
 Chosen (elbow): exec_move 0.65, sprint 0.8, kick 1.0, tackle 0.5 (-0.06, ~1 se). Off-ball median P(exec_move) 0.011 -> ~0.05.
 run126: `--checkpoint checkpoints/phase3_run125/checkpoint41.pt --reset-bernoullis --bernoulli-scale-exec-move 0.65 --bernoulli-scale-sprint 0.8 --bernoulli-scale-kick 1.0 --bernoulli-scale-tackle 0.5 --checkpoint-dir checkpoints/phase3_run126`, otherwise as run125 (mix 1:0.1,2:0.3,3:0.6, positional shaping scale 1, cross-play ref run124 ckpt466). Expect early evals ~0.03 GD per direction lower from the softening; watch whether PPO re-sharpens exec_move quickly (gate entropy, P1 probe).
+
+## 2026-12-30: run126 re-sharpened -> entropy rebalance, in-log off-ball stats, run127
+
+run126 (stopped at checkpoint39, ~5 h): the reset faded. exec_move entropy 0.278 -> 0.239 -> 0.219 -> 0.205 -> ~0.20 (pre-reset 0.17); off-ball P(exec_move) with a teammate on the ball, attackers, median 0.02 at ckpt21 -> 0.01 at ckpt38 (fully back). Results were fine meanwhile (rollout 3v3 goal 38.5 -> 39.5%, conceded ~10%; cross-play +27.6 vs ref against +22.0; vs rules attack 69% / defence 10%; KL 0.014-0.02, clip 4.6%).
+
+Why it faded (analytic, UNTESTED): for a Bernoulli logit z the expected policy gradient is p(1-p)*dA and the entropy gradient is -c*z*p(1-p), so the gate settles near z* ~ dA/c wherever it starts. A reset moves z, not z*. Raising c moves z*: x1.5 c gives ~0.67x equilibrium logits, about the sweep elbow.
+
+Changes (commit 3d9cb32):
+- ent_coef 0.005 -> 0.0075, with ent_kick_weight 2.5 -> 1.6667, ent_move_dir_weight 3 -> 2, ent_kick_power_only_weight 4 -> 3, ent_kick_dir_azimuth_only_weight 12 -> 8.3333 and ent_kick_spin_weight 4 -> 2.6667 (z_only stays 1). Every kick head, move_dir and spin keep exactly their previous effective coefficient (checked against action_sampling._compute_entropy's composition). Net: exec_move, sprint and tackle_attempt entropy pressure x1.5. The kick gate is left alone because the sweep put it on its own steep curve (0.65 already -0.08).
+- ppo.offball_stats_log: an `offball  <phase>` line per rollout summary. For the network's outfield players whose teammate holds the ball it shows mean P(exec_move), the % that moved, the % with P<0.2, the offside and deep (>8 m behind the ball) shares with their own mean P, and same-team possession transfers per episode. This replaces the hand-run P1 probe. rew/ep now also lists the pos_/team_/gk_ comps.
+
+run127: `--checkpoint checkpoints/phase3_run126/checkpoint39.pt --reset-bernoullis --bernoulli-scale-exec-move 0.67 --bernoulli-scale-sprint 0.67 --bernoulli-scale-kick 1.0 --bernoulli-scale-tackle 0.67 --checkpoint-dir checkpoints/phase3_run127`; otherwise as run126 (mix, shaping scale 1, ref run124 ckpt466). Pinned config verified.
+
+Prediction (falsifiable):
+- exec_move entropy HOLDS near its post-reset level instead of decaying back to ~0.20.
+- Off-ball mean P(move) stays ~0.05+ rather than drifting to 0.01-0.02.
+
+If it still decays, the equilibrium argument is wrong or incomplete (e.g. dA itself grows as the value learns standing still is safe), and the next lever is a targeted off-ball term (untested idea).
