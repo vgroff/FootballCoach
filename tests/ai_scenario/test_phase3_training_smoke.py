@@ -93,15 +93,20 @@ def _with_player_shaping(cfg, monkeypatch, tmp_path):
 
 def test_one_single_process_phase3_cycle_with_player_shaping(tmp_path, monkeypatch, caplog):
     cfg = _config(tmp_path, monkeypatch, n_processes=1)
+    # Short episodes (more teammate-on-ball rows and finished episodes in one 600-step rollout).
+    monkeypatch.setitem(cfg["curriculum"]["phase3"], "max_episode_s", 3.0)
+    monkeypatch.setitem(cfg["ppo"], "offball_stats_log", True)
     _with_player_shaping(cfg, monkeypatch, tmp_path)
     from footballcoach.ai.curriculum.envs import build_role_env
     from footballcoach.ai.curriculum.phases import PHASES_BY_ID
     trainer = _trainer(3)
     env = build_role_env(PHASES_BY_ID[3])
     assert env._player_shaping is not None and env._player_shaping.mark_per_m == _SHAPING["mark_per_m"]
+    assert env._offball_stats
     with caplog.at_level(logging.INFO, logger="footballcoach"):
-        trainer.train(env, total_steps=300, phase_id=3)
+        trainer.train(env, total_steps=600, phase_id=3)   # one full rollout -> one summary
     assert "Training complete" in caplog.text
+    assert "offball  phase3" in caplog.text
 
 
 def test_one_mixed_phase2_phase3_cycle_with_player_shaping(tmp_path, monkeypatch, caplog):
@@ -109,10 +114,12 @@ def test_one_mixed_phase2_phase3_cycle_with_player_shaping(tmp_path, monkeypatch
     cfg = _config(tmp_path, monkeypatch, n_processes=2)
     for phase in ("phase2", "phase3"):
         monkeypatch.setitem(cfg["curriculum"][phase], "max_episode_s", 3.0)
+    monkeypatch.setitem(cfg["ppo"], "offball_stats_log", True)
     _with_player_shaping(cfg, monkeypatch, tmp_path)
     trainer = _trainer(2)
     trainer.phase_mix = {2: 1.0, 3: 1.0}
     with caplog.at_level(logging.INFO, logger="footballcoach"):
         trainer.train(None, total_steps=600, phase_id=2)
     assert "phase3_playout[" in caplog.text
+    assert "offball  phase3" in caplog.text   # summed across worker processes
     assert trainer._total_steps >= 600

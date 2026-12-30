@@ -211,6 +211,14 @@ class RoleScenarioEnv(ScenarioEnv):
         # each player's {term: Phi} at the previous decision.
         self._player_shaping = player_shaping
         self._pos_phi_prev: dict[str, dict[str, float]] = {}
+        # Off-ball diagnostics (ppo.offball_stats_log, off by default): per step,
+        # sums over the network's outfield players whose TEAMMATE holds the ball
+        # (P(exec_move) from the transition's head log-prob, sampled move, offside /
+        # deep flags) plus teammate-to-teammate possession transfers, keyed
+        # "<phase_name>/<stat>"; read and summed by the rollout collectors
+        # (last_step_diag), printed per phase by rollout_logging. Not a reward.
+        self._offball_stats = bool(load_ai_config().get("ppo", {}).get("offball_stats_log", False))
+        self.last_step_diag: dict[str, float] = {}
         # Who POSSESSED the ball now and before him (play-out keeper holds:
         # save vs back-pass), updated every tick of the live trial.
         self._possessors = PossessorTracker()
@@ -410,6 +418,8 @@ class RoleScenarioEnv(ScenarioEnv):
         tr_at_start = {pid: getattr(match.player_by_id(pid).ai, "last_transition", None)
                        for pid in [self.trainee_player_id, *self.secondary_player_ids]}
 
+        offball_pre = self._offball_snapshot(match) if self._offball_stats else {}
+        transfers = 0
         raw_outcome: Optional[str] = None
         kicks = armed_kicks = 0
         possession_att = 0.0   # attacking team's possession shaping this step (the defence gets minus)
@@ -422,6 +432,8 @@ class RoleScenarioEnv(ScenarioEnv):
             if self._possession_per_s:
                 possession_att += self._possession_tick(tick_match)
             if not tick_done:
+                if self._offball_stats:
+                    transfers += self._is_team_transfer(tick_match)
                 self._track_possessor(tick_match.ball.possessed_by)
             if trainee.kicked_this_tick:
                 kicks += 1
@@ -512,6 +524,11 @@ class RoleScenarioEnv(ScenarioEnv):
                 "bc_source": self._bc_source_of_player.get(pid, 0),
             })
 
+        if self._offball_stats:
+            fresh_by_pid = {self.trainee_player_id: self.last_trainee_transition,
+                            **{r["player_id"]: r for r in self.last_secondary_results}}
+            self.last_step_diag = self._offball_diag(offball_pre, fresh_by_pid, transfers, done)
+
         if done:
             self._match_logger.notify_episode_end(
                 final_match.time_s, final_match.ball.position, outcome, reward, self.last_reward_components)
@@ -560,6 +577,56 @@ class RoleScenarioEnv(ScenarioEnv):
         sign = 1.0 if self._attacking_team == Team.LEFT else -1.0
         x = max(-1.0, min(1.0, sign * match.ball.position.x / match.pitch.half_length))
         return self._progress_coef * x
+
+    def _offball_snapshot(self, match) -> dict[str, tuple[float, float]]:
+        """player_id -> (metres beyond his offside line, metres behind the ball)
+        for every NETWORK outfield player whose teammate holds the ball now (the
+        state his decision this step is taken from)."""
+        from footballcoach.engine.offside import attacking_direction_sign, offside_line_distance
+        holder = match.player_by_id_or_none(match.ball.possessed_by)
+        if holder is None:
+            return {}
+        out = {}
+        for p in match.players:
+            if (p.is_goalkeeper or p is holder or p.team != holder.team
+                    or self.episode_controllers.get(p.player_id) != "neural"):
+                continue
+            out[p.player_id] = (offside_line_distance(p, match.players, match.ball.position.x, match.pitch.half_length),
+                                attacking_direction_sign(p.team) * (match.ball.position.x - p.position.x))
+        return out
+
+    def _is_team_transfer(self, match) -> int:
+        """1 if the ball has just passed to a different player of the same team
+        as its previous holder (a completed pass, or a teammate collecting a loose
+        ball the team last held), else 0. Call before _track_possessor."""
+        new, cur = match.ball.possessed_by, self._possessors.current
+        if new is None or cur is None or new == cur:
+            return 0
+        a, b = match.player_by_id_or_none(new), match.player_by_id_or_none(cur)
+        return int(a is not None and b is not None and a.team == b.team)
+
+    def _offball_diag(self, pre: dict, fresh_by_pid: dict, transfers: int, done: bool) -> dict[str, float]:
+        """This step's off-ball sums (see __init__), keyed "<phase_name>/<stat>"."""
+        import math
+        from footballcoach.ai.ppo.rollout_buffer import HEAD_LP_KEYS
+        i_exec = HEAD_LP_KEYS.index("exec_move")
+        k = self.phase_name + "/"
+        d = {k + "transfers": float(transfers), k + "episodes": float(done)}
+        for pid, (offs, depth) in pre.items():
+            tr = fresh_by_pid.get(pid)
+            if tr is None or tr.get("head_log_probs") is None or tr.get("raw_exec") is None:
+                continue
+            moved = float(tr["raw_exec"]["exec_move"][0]) > 0.5
+            p_sampled = math.exp(float(tr["head_log_probs"][i_exec]))
+            p_move = p_sampled if moved else 1.0 - p_sampled
+            rows = {"n": 1.0, "p": p_move, "moved": float(moved), "p_lt_0p2": float(p_move < 0.2)}
+            if offs > 0:
+                rows.update({"n_offside": 1.0, "p_offside": p_move})
+            if depth > 8.0:
+                rows.update({"n_deep": 1.0, "p_deep": p_move})
+            for name, v in rows.items():
+                d[k + name] = d.get(k + name, 0.0) + v
+        return d
 
     def _positional_phi(self, match) -> dict[str, dict[str, float]]:
         """player_id -> {term: Phi} for this match (positional_shaping), {} when off."""

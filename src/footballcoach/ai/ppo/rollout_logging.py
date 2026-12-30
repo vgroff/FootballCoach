@@ -29,6 +29,7 @@ class RolloutLoggingMixin:
         episode_armed_kick_counts: Optional[list[int]] = None,
         episode_outcomes_by_tag: Optional[dict[str, list[str]]] = None,
         episode_rewards_by_tag: Optional[dict[str, list[float]]] = None,
+        diag_sums: Optional[dict[str, float]] = None,
     ) -> None:
         """Emit the full multi-line per-rollout summary (reward breakdown,
         per-episode reward stats, per-component GAE/TD stats, direction
@@ -283,6 +284,11 @@ class RolloutLoggingMixin:
         if episode_comp_list:
             _all_keys = [k for k, _ in REWARD_COMP_LABELS
                          if any(k in ep for ep in episode_comp_list)]
+            # Role-phase shaping terms (RoleScenarioEnv: team_*, pos_*, gk_*) are not in
+            # REWARD_COMP_LABELS (that list also fixes the BC dataset's columns), so add
+            # whichever appeared, in a stable order.
+            _all_keys += sorted({k for ep in episode_comp_list for k in ep
+                                 if k.startswith(("team_", "pos_", "gk_"))})
             if _all_keys:
                 _col_w = 14  # display-label column width
                 _hdr = f"  {'component':<{_col_w}}  {'mean':>8}  {'std':>7}  {'min':>8}  {'max':>8}"
@@ -427,6 +433,8 @@ class RolloutLoggingMixin:
                 f"  kicks    {_kk.mean():.3f}±{_kk.std():.3f}/ep (trainee, all real kicks)"
                 f"{_armed_str}  0-kick eps={100.0 * float((_kk == 0).mean()):.0f}%  max={int(_kk.max())}  (n={len(_kk)})"
             )
+        for _line in format_offball_diag(diag_sums or {}):
+            _lines.append(_line)
         if comp_str:
             _comp_body = comp_str.strip().lstrip('rew:').strip()
             _comp_parts = _comp_body.split("  ")
@@ -468,6 +476,32 @@ class RolloutLoggingMixin:
         )
         _lines.append("\u2500" * 70)
         log.info("\n".join(_lines))
+
+
+def format_offball_diag(diag: dict[str, float]) -> list[str]:
+    """One line per phase from RoleScenarioEnv's off-ball sums (keys
+    "<phase_name>/<stat>", ppo.offball_stats_log): network outfield decisions
+    taken while a TEAMMATE holds the ball -- mean P(exec_move), how often a move
+    was sampled, the share with P < 0.2, the offside and deep (> 8 m behind the
+    ball) slices with their own mean P -- and teammate-to-teammate possession
+    transfers per completed episode. [] when there is nothing to show."""
+    phases = sorted({k.split("/", 1)[0] for k in diag if "/" in k})
+    out = []
+    for ph in phases:
+        g = lambda name: float(diag.get(f"{ph}/{name}", 0.0))  # noqa: E731
+        n, eps = g("n"), g("episodes")
+        if n <= 0 and eps <= 0:
+            continue
+        parts = [f"  offball  {ph}: teammate on ball n={int(n)}"]
+        if n > 0:
+            parts.append(f"P(move)={g('p') / n:.3f} moved={100 * g('moved') / n:.1f}% P<0.2={100 * g('p_lt_0p2') / n:.0f}%")
+            no, nd = g("n_offside"), g("n_deep")
+            parts.append(f"offside {100 * no / n:.1f}% (P={g('p_offside') / no:.3f})" if no else "offside 0%")
+            parts.append(f"deep>8m {100 * nd / n:.1f}% (P={g('p_deep') / nd:.3f})" if nd else "deep>8m 0%")
+        if eps > 0:
+            parts.append(f"team transfers/ep={g('transfers') / eps:.2f} (eps={int(eps)})")
+        out.append("  ".join(parts))
+    return out
 
 
 def format_tag_outcomes(tag: str, outcomes: list[str], trainee_rewards: list[float]) -> str:

@@ -1199,6 +1199,7 @@ class PPOTrainer(PPOUpdateMixin, PPGMixin, PretrainingMixin, ActionSamplingMixin
         # Per-episode reward components for statistics (mean/std/min/max per type).
         episode_comp_accum: dict[str, float] = {}   # accumulates within current episode
         episode_comp_list: list[dict[str, float]] = []  # one entry per completed episode
+        rollout_diag: dict[str, float] = {}  # env.last_step_diag summed over the rollout
         # Episode durations in sim-seconds (StepInfo.ticks_elapsed * env dt), for
         # the mean/std episode-length line alongside the other per-rollout logs.
         episode_durations_s: list[float] = []
@@ -1321,6 +1322,8 @@ class PPOTrainer(PPOUpdateMixin, PPGMixin, PretrainingMixin, ActionSamplingMixin
             for _k, _v in getattr(env, "last_reward_components", {}).items():
                 rollout_components[_k] = rollout_components.get(_k, 0.0) + _v
                 episode_comp_accum[_k] = episode_comp_accum.get(_k, 0.0) + _v
+            for _k, _v in getattr(env, "last_step_diag", {}).items():
+                rollout_diag[_k] = rollout_diag.get(_k, 0.0) + _v
             self._total_steps += 1
             steps_this_rollout += 1
             rollout_progress.update(steps_this_rollout, postfix=f"eps={len(episode_rewards)}")
@@ -1402,6 +1405,7 @@ class PPOTrainer(PPOUpdateMixin, PPGMixin, PretrainingMixin, ActionSamplingMixin
                     n_reward_comp_steps=len(_rcomp_raw),
                     episode_kick_counts=episode_kick_counts,
                     episode_armed_kick_counts=episode_armed_kick_counts,
+                    diag_sums=rollout_diag,
                 )
                 episode_rewards.clear()
                 secondary_episode_rewards.clear()
@@ -1409,6 +1413,7 @@ class PPOTrainer(PPOUpdateMixin, PPGMixin, PretrainingMixin, ActionSamplingMixin
                 episode_outcomes_vs_immobile.clear()
                 episode_outcomes_vs_neural.clear()
                 rollout_components.clear()
+                rollout_diag.clear()
                 episode_comp_list.clear()
                 episode_durations_s.clear()
                 episode_kick_counts.clear()
@@ -1530,6 +1535,7 @@ class PPOTrainer(PPOUpdateMixin, PPGMixin, PretrainingMixin, ActionSamplingMixin
                 episode_kick_counts: list[int] = []
                 episode_armed_kick_counts: list[int] = []
                 rollout_components: dict[str, float] = {}
+                rollout_diag: dict[str, float] = {}
                 for r in results:
                     advantages, returns = r["buffer"].compute_gae(self.gamma, self.lam, r["last_value"])
                     worker_batches.append(r["buffer"].as_tensors(advantages, returns))
@@ -1540,6 +1546,8 @@ class PPOTrainer(PPOUpdateMixin, PPGMixin, PretrainingMixin, ActionSamplingMixin
                     episode_outcomes_vs_neural.extend(stats["episode_outcomes_vs_neural"])
                     episode_outcomes_vs_immobile.extend(stats["episode_outcomes_vs_immobile"])
                     episode_comp_list.extend(stats["episode_comp_list"])
+                    for _k, _v in stats.get("diag_sums", {}).items():
+                        rollout_diag[_k] = rollout_diag.get(_k, 0.0) + _v
                     episode_durations_s.extend(stats["episode_durations_s"])
                     episode_kick_counts.extend(stats.get("episode_kick_counts", []))
                     episode_armed_kick_counts.extend(stats.get("episode_armed_kick_counts", []))
@@ -1603,6 +1611,7 @@ class PPOTrainer(PPOUpdateMixin, PPGMixin, PretrainingMixin, ActionSamplingMixin
                     n_reward_comp_steps=len(_rcomp_raw),
                     episode_kick_counts=episode_kick_counts,
                     episode_armed_kick_counts=episode_armed_kick_counts,
+                    diag_sums=rollout_diag,
                 )
 
                 if self.checkpoint_dir is not None:
@@ -1851,6 +1860,7 @@ class PPOTrainer(PPOUpdateMixin, PPGMixin, PretrainingMixin, ActionSamplingMixin
                 episode_outcomes_by_tag: dict[str, list[str]] = {}
                 episode_rewards_by_tag: dict[str, list[float]] = {}
                 rollout_components: dict[str, float] = {}
+                rollout_diag: dict[str, float] = {}
                 # (seed, reward, mean_abs_advantage) for every completed
                 # trainee episode this rollout with a recorded seed -- only
                 # populated when episode_replay is enabled (see
@@ -1872,6 +1882,8 @@ class PPOTrainer(PPOUpdateMixin, PPGMixin, PretrainingMixin, ActionSamplingMixin
                     episode_outcomes_vs_neural.extend(stats["episode_outcomes_vs_neural"])
                     episode_outcomes_vs_immobile.extend(stats["episode_outcomes_vs_immobile"])
                     episode_comp_list.extend(stats["episode_comp_list"])
+                    for _k, _v in stats.get("diag_sums", {}).items():
+                        rollout_diag[_k] = rollout_diag.get(_k, 0.0) + _v
                     episode_durations_s.extend(stats["episode_durations_s"])
                     episode_kick_counts.extend(stats.get("episode_kick_counts", []))
                     episode_armed_kick_counts.extend(stats.get("episode_armed_kick_counts", []))
@@ -1974,6 +1986,7 @@ class PPOTrainer(PPOUpdateMixin, PPGMixin, PretrainingMixin, ActionSamplingMixin
                     n_reward_comp_steps=len(_rcomp_raw),
                     episode_kick_counts=episode_kick_counts,
                     episode_armed_kick_counts=episode_armed_kick_counts,
+                    diag_sums=rollout_diag,
                     episode_outcomes_by_tag=episode_outcomes_by_tag,
                     episode_rewards_by_tag=episode_rewards_by_tag,
                 )

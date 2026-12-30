@@ -272,6 +272,10 @@ def _new_episode_stats() -> dict:
         # episode reward per tag, instead of the phase-1 vs_* lists.
         "episode_outcomes_by_tag": {},
         "episode_rewards_by_tag": {},
+        # Per-step diagnostic sums (RoleScenarioEnv.last_step_diag, e.g. the
+        # off-ball stats), summed over every step this env took since the last
+        # flush; not rewards.
+        "diag_sums": {},
     }
 
 
@@ -640,6 +644,9 @@ class BatchedEnvGroup:
                 episode_reward_accum[i] += reward
                 for _k, _v in getattr(env, "last_reward_components", {}).items():
                     episode_comp_accum[i][_k] = episode_comp_accum[i].get(_k, 0.0) + _v
+                _diag = stats[i]["diag_sums"]
+                for _k, _v in getattr(env, "last_step_diag", {}).items():
+                    _diag[_k] = _diag.get(_k, 0.0) + _v
 
                 if done:
                     stats[i]["episode_rewards"].append(episode_reward_accum[i])
